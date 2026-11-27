@@ -32,6 +32,8 @@ HELP: dict[str, str] = {
     "nightly_start_time": "Time of day (HH:MM) the nightly off window starts. Only used when nightly is enabled.",
     "nightly_end_time": "Time of day (HH:MM) the nightly off window ends (the next day if it is earlier than the start time).",
     "lease_hours": "How long a namespace woken during off hours stays up before it goes back to sleep. Extend resets it.",
+    "wake_first_namespaces": "Namespaces (fnmatch patterns) woken right after the node pools, one entry at a time in this order, each waited on until ready, e.g. shared databases before the apps. Other namespaces follow. Only the scheduled wake uses this; waking a namespace by hand wakes just that namespace.",
+    "wake_ready_timeout_seconds": "Within a namespace, StatefulSets start first and Deployments only once they are ready. Maximum seconds to wait for a step to become ready before carrying on anyway (written to the audit log as wake-timeout). 0 means don't wait.",
     "config_url": "Link to the file where these settings are edited (the kube-siesta-config ConfigMap in git). Shown at the top of this page.",
     "state_db_path": "SQLite file holding saved node counts, leases, namespace owners, schedule progress and the audit log. Lives on the pod's persistent volume.",
     "schedule_interval_seconds": "How often the in-process scheduler checks whether an off window started or ended and whether any lease expired.",

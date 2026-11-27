@@ -122,3 +122,77 @@ def test_namespaces_show_argocd_column(client, monkeypatch):
     finally:
         app.dependency_overrides.clear()
         get_settings.cache_clear()
+
+
+@pytest.fixture
+def off_hours(client, monkeypatch):
+    """Off hours, dev1 asleep, userpool at 0 with 3 nodes saved for the morning."""
+    from app.config import Settings, get_settings
+    from app.deps import get_scaler
+    from app.nodepools import NodePool
+    from app.scaler import Scaler
+    from app.state import State
+    from test_scaler import FakeKube, FakePools, wl
+
+    monkeypatch.setattr(Settings, "in_off_window", lambda self, when=None: True)
+    monkeypatch.setenv("SIESTA_FLUX_ENABLED", "false")
+    get_settings.cache_clear()
+    settings = get_settings()
+    kube = FakeKube([wl("dev1", "api", 2)])
+    pools = FakePools([NodePool("systempool", "System", "D2", 1, False, "Succeeded", False),
+                       NodePool("userpool", "User", "D4", 0, False, "Succeeded", False)])
+    scaler = Scaler(kube, pools, State(settings), settings)
+    scaler.sleep_namespace("dev1", "schedule")
+    scaler.state.save_pool_count("userpool", 3, overwrite=True)
+    app.dependency_overrides[get_scaler] = lambda: scaler
+    client.post("/whoami", data={"name": "Priya"})
+    yield client, kube, pools
+    app.dependency_overrides.clear()
+    get_settings.cache_clear()
+
+
+def test_off_hours_wake_opens_node_pop_up(off_hours):
+    client, _, _ = off_hours
+    assert 'hx-get="/namespaces/dev1/wake-form"' in client.get("/partials/namespaces").text
+    form = client.get("/namespaces/dev1/wake-form").text
+    assert "<dialog" in form and 'value="userpool"' in form and 'value="systempool"' not in form
+    assert 'value="1" min="0" max="3"' in form  # suggested 1 node, at most the 3 saved
+
+
+def test_off_hours_wake_scales_only_the_chosen_nodes(off_hours):
+    client, kube, pools = off_hours
+    r = client.post("/namespaces/dev1/wake", data={"pool": ["userpool"], "count": ["2"]})
+    assert r.status_code == 200 and "wake dev1 (userpool 2)" in r.text
+    assert pools.calls == [("userpool", 2, True)]
+    assert kube.workloads[("dev1", "Deployment", "api")].replicas == 2
+
+
+@pytest.mark.parametrize("data", [{"pool": ["userpool"], "count": ["4"]}, {"pool": ["systempool"], "count": ["2"]},
+                                  {"pool": ["userpool", "userpool"], "count": ["1"]}])
+def test_off_hours_wake_rejects_bad_node_counts(off_hours, data):
+    client, kube, pools = off_hours
+    assert client.post("/namespaces/dev1/wake", data=data).status_code == 400
+    assert pools.calls == [] and kube.workloads[("dev1", "Deployment", "api")].replicas == 0
+
+
+def test_working_hours_wake_needs_no_pop_up(client, monkeypatch):
+    from app.config import Settings, get_settings
+    from app.deps import get_scaler
+    from app.scaler import Scaler
+    from app.state import State
+    from test_scaler import FakeKube, FakePools, wl
+
+    monkeypatch.setattr(Settings, "in_off_window", lambda self, when=None: False)
+    monkeypatch.setenv("SIESTA_FLUX_ENABLED", "false")
+    get_settings.cache_clear()
+    settings = get_settings()
+    kube = FakeKube([wl("dev1", "api", 2)])
+    scaler = Scaler(kube, FakePools([]), State(settings), settings)
+    scaler.sleep_namespace("dev1", "a")
+    app.dependency_overrides[get_scaler] = lambda: scaler
+    try:
+        page = client.get("/partials/namespaces").text
+        assert 'hx-post="/namespaces/dev1/wake"' in page and "wake-form" not in page
+    finally:
+        app.dependency_overrides.clear()
+        get_settings.cache_clear()

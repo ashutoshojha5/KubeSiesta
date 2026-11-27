@@ -98,6 +98,12 @@ config:
   SIESTA_NIGHTLY_START_TIME: "21:00"
   SIESTA_NIGHTLY_END_TIME: "07:00"
   SIESTA_LEASE_HOURS: 8
+  # Wake-up order: these namespaces (fnmatch) are woken right after the node pools, one entry at a time,
+  # each until ready, e.g. ["databases", "messaging*"]; the rest follow, StatefulSets before Deployments.
+  # Scheduled wake only.
+  SIESTA_WAKE_FIRST_NAMESPACES: []
+  # Max seconds to wait for each step to become ready before carrying on anyway; 0 doesn't wait
+  SIESTA_WAKE_READY_TIMEOUT_SECONDS: 600
   SIESTA_STATE_DB_PATH: /data/kube-siesta.db
   SIESTA_SCHEDULE_INTERVAL_SECONDS: 300
   # Prefix of the labels/annotations the app writes (<prefix>/original-replicas, /suspended, /namespace).

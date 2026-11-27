@@ -80,6 +80,15 @@ class Settings(BaseSettings):
     # How long a namespace woken during the off window stays up
     lease_hours: int
 
+    # Wake-up order: after the node pools, namespaces matching these patterns are woken one entry at a
+    # time in this order, each waited on until its workloads are ready (e.g. ["databases", "messaging*"]);
+    # the other namespaces follow. Only the scheduled wake uses this; an on-demand wake is one namespace.
+    wake_first_namespaces: list[str] = []
+    # Inside each namespace StatefulSets start first and are waited on before Deployments, then CronJobs,
+    # KEDA and GitOps resume. How long to wait for a step to become ready before carrying on anyway
+    # (logged and audited); 0 doesn't wait.
+    wake_ready_timeout_seconds: int = 600
+
     # Where these settings are edited (the ConfigMap in git); shown as a link on the /config page
     config_url: str | None = None
 

@@ -48,7 +48,7 @@ See [AKS and EKS](clouds.md) for how pools are found and scaled.
 |---|---|---|
 | `SIESTA_PROTECTED_NODEPOOLS` | required | Pools never scaled, by the schedule or from the UI. Use `[]` for none. |
 | `SIESTA_WEEKEND_NODE_COUNTS` | required | Node count per pool during off hours (weekly and nightly), e.g. `{"systempool": 1, "batch": 2}`. User pools not listed go to 0; system pools not listed are left alone. Use `{}` to take every user pool to 0. |
-| `SIESTA_DEFAULT_WAKE_NODE_COUNT` | required | Node count used when a pool at 0 has to come up and no working-hours size was saved for it, e.g. a pool someone scaled to 0 by hand. |
+| `SIESTA_DEFAULT_WAKE_NODE_COUNT` | required | Node count used when a pool at 0 has to come up and no working-hours size was saved for it, e.g. a pool someone scaled to 0 by hand. Also the count the off-hours wake pop-up suggests for a pool at 0. |
 
 Pools with the cluster autoscaler enabled are never scaled, whatever these settings say.
 
@@ -68,6 +68,15 @@ All times are in `SIESTA_TIMEZONE`. See [How it works](how-it-works.md#off-hours
 | `SIESTA_NIGHTLY_END_TIME` | required | Time it ends; if earlier than the start, it ends the next day. |
 | `SIESTA_LEASE_HOURS` | required | How long a namespace woken during off hours stays up before going back to sleep. **Extend** in the UI resets it. |
 | `SIESTA_SCHEDULE_INTERVAL_SECONDS` | required | How often the scheduler checks the windows and leases. `300` (5 minutes) is a good value; a window starts or ends at most this long late. |
+
+## Wake-up order
+
+See [Wake-up order](how-it-works.md#wake-up-order).
+
+| Setting | Default | Description |
+|---|---|---|
+| `SIESTA_WAKE_FIRST_NAMESPACES` | `[]` | Namespaces woken right after the node pools, one entry at a time in this order, each waited on until ready, as fnmatch patterns, e.g. `["databases", "messaging*"]`. All other namespaces are woken after them. Only the scheduled wake uses it; waking a namespace from the UI wakes just that namespace. |
+| `SIESTA_WAKE_READY_TIMEOUT_SECONDS` | `600` | Inside each namespace StatefulSets start first and Deployments only once the StatefulSets are ready. Maximum time to wait for a step to become ready before carrying on anyway (audited as `wake-timeout`). `0` keeps the order without waiting. |
 
 ## Flux, Argo CD and KEDA
 

@@ -24,6 +24,9 @@ class FakeKube:
         self.keda: dict[str, KedaObject] = {}
         self.argocd: dict[str, tuple[str, ArgoApp]] = {}  # name -> (namespace it is labelled for, app)
         self.argocd_calls: list[tuple[str, str]] = []
+        self.events: list[tuple] = []  # wake/sleep calls in order, to check the wake sequence
+        self.slow: set[str] = set()    # workloads that only become ready after the next poll (tick)
+        self.stuck: set[str] = set()   # workloads that never become ready
 
     def list_namespaces(self):
         return self.namespaces
@@ -34,14 +37,24 @@ class FakeKube:
     def scale_workload(self, w, replicas, original="keep"):
         stored = self.workloads[(w.namespace, w.kind, w.name)]
         stored.replicas = replicas
+        stored.ready = 0 if w.name in self.slow | self.stuck else replicas
         if original != "keep":
             stored.original_replicas = original
+        self.events.append(("scale", w.kind, f"{w.namespace}/{w.name}", replicas))
+
+    def tick(self, _seconds=None):
+        """Stands in for time passing while the scaler waits: slow workloads become ready."""
+        self.events.append(("wait",))
+        for w in self.workloads.values():
+            if w.name in self.slow:
+                w.ready = w.replicas
 
     def suspend_cronjobs(self, ns):
         self.cronjobs_suspended.add(ns)
 
     def resume_cronjobs(self, ns):
         self.cronjobs_suspended.discard(ns)
+        self.events.append(("resume-cronjobs", ns))
 
     def keda_objects(self, ns):
         return [KedaObject(**vars(k)) for k in self.keda.values() if k.namespace == ns]
@@ -71,6 +84,8 @@ class FakeKube:
         f = self.flux[(obj.kind, obj.name)]
         f.suspended = suspend
         f.suspended_by_us = suspend
+        if not suspend:
+            self.events.append(("resume-flux", obj.name))
 
 
 class FakePools:
@@ -117,6 +132,7 @@ def setup():
         NodePool("userpool", "User", "D4", 3, False, "Succeeded", False),
     ])
     scaler = Scaler(kube, pools, State(settings), settings)
+    scaler._sleep = kube.tick  # waiting for readiness takes no real time
     return settings, kube, pools, scaler
 
 
@@ -686,3 +702,152 @@ def test_argocd_untouched_when_disabled(argo):
     scaler.sleep_namespace("dev1", "alice")
     assert kube.argocd_calls == []
     assert scaler.namespace_status("dev1").argocd == []
+
+
+# --- wake-up sequence ---------------------------------------------------------
+
+SATURDAY = datetime(2026, 10, 24, 12, 0, tzinfo=IST)  # inside the weekend off window
+
+
+def scaled(kube, ns=None):
+    """Order in which workloads were scaled up, as "Kind/ns/name"."""
+    return [f"{e[1]}/{e[2]}" for e in kube.events
+            if e[0] == "scale" and e[3] > 0 and (ns is None or e[2].startswith(f"{ns}/"))]
+
+
+def test_wake_starts_statefulsets_before_deployments_and_resumes_the_rest_last(setup):
+    _, kube, _, scaler = setup
+    scaler.sleep_namespace("dev1", "alice")
+    kube.events.clear()
+    scaler.wake_namespace("dev1", "alice")
+    assert kube.events == [
+        ("scale", "StatefulSet", "dev1/mongo", 1),
+        ("scale", "Deployment", "dev1/api", 2),
+        ("resume-cronjobs", "dev1"),
+        ("resume-flux", "api"),        # HelmRelease
+        ("resume-flux", "apps-dev1"),  # then its Kustomization
+    ]
+
+
+def test_wake_waits_for_statefulsets_to_be_ready_before_deployments(setup):
+    _, kube, _, scaler = setup
+    scaler.sleep_namespace("dev1", "alice")
+    kube.slow = {"mongo"}
+    kube.events.clear()
+    scaler.wake_namespace("dev1", "alice")
+    assert [e[0] for e in kube.events][:3] == ["scale", "wait", "scale"]
+    assert kube.events[0][1] == "StatefulSet" and kube.events[2][1] == "Deployment"
+
+
+def test_wake_carries_on_after_ready_timeout(setup):
+    settings, kube, _, scaler = setup
+    settings.wake_ready_timeout_seconds = 60
+    clock = iter(range(0, 10_000, 5))  # every poll moves the clock 5s
+    scaler._monotonic = lambda: next(clock)
+    scaler.sleep_namespace("dev1", "alice")
+    kube.stuck = {"mongo"}
+    scaler.wake_namespace("dev1", "alice")
+    assert kube.workloads[("dev1", "Deployment", "api")].replicas == 2  # not left asleep
+    timeouts = [a for a in scaler.state.recent_audit() if a["action"] == "wake-timeout"]
+    assert timeouts and "StatefulSet/dev1/mongo" in timeouts[0]["target"]
+
+
+def test_wake_ready_timeout_zero_does_not_wait(setup):
+    settings, kube, _, scaler = setup
+    settings.wake_ready_timeout_seconds = 0
+    scaler.sleep_namespace("dev1", "alice")
+    kube.stuck = {"mongo"}
+    kube.events.clear()
+    scaler.wake_namespace("dev1", "alice")
+    assert ("wait",) not in kube.events
+    assert kube.workloads[("dev1", "Deployment", "api")].replicas == 2
+
+
+@pytest.fixture
+def ordered(setup):
+    """dev1 depends on the db namespace, which depends on mq; all three are managed."""
+    settings, kube, pools, scaler = setup
+    settings.managed_namespaces = ["dev*", "db", "mq*"]
+    settings.wake_first_namespaces = ["mq*", "db"]
+    settings.flux_enabled = False
+    for w in (wl("db", "postgres", 1, "StatefulSet"), wl("db", "pgbouncer", 1),
+              wl("mq1", "rabbit", 1, "StatefulSet"), wl("dev1", "worker", 1)):
+        kube.workloads[(w.namespace, w.kind, w.name)] = w
+    kube.namespaces = ["db", "dev1", "kube-system", "monitoring", "mq1"]
+    return settings, kube, pools, scaler
+
+
+def test_scheduled_wake_follows_wake_first_order(ordered):
+    settings, kube, pools, scaler = ordered
+    settings.fixed_now = datetime(2026, 10, 23, 21, 0, tzinfo=IST)
+    scaler.run_schedule()  # Friday night: everything down
+    kube.events.clear()
+    settings.fixed_now = datetime(2026, 10, 26, 7, 0, tzinfo=IST)
+    scaler.run_schedule()  # Monday morning: back up
+    order = scaled(kube)
+    assert order.index("StatefulSet/mq1/rabbit") < order.index("StatefulSet/db/postgres")
+    # db is fully up, Deployments included, before any app namespace starts
+    assert order.index("Deployment/db/pgbouncer") < order.index("StatefulSet/dev1/mongo")
+    # in the app namespaces, every StatefulSet starts before any Deployment
+    app = [o for o in order if "/dev1/" in o]
+    assert app[0] == "StatefulSet/dev1/mongo" and all(o.startswith("Deployment/") for o in app[1:])
+    assert pools.calls[-1][0] == "userpool"  # node pools came back before the namespaces
+    assert kube.workloads[("monitoring", "Deployment", "grafana")].replicas == 1  # last group woken too
+
+
+def test_on_demand_wake_ignores_wake_first_namespaces(ordered):
+    settings, kube, _, scaler = ordered
+    settings.fixed_now = SATURDAY
+    for ns in ("db", "mq1", "dev1"):
+        scaler.sleep_namespace(ns, "schedule")
+    kube.events.clear()
+    scaler.wake_namespace("dev1", "alice")
+    assert {o.split("/")[1] for o in scaled(kube)} == {"dev1"}
+    assert set(scaler.state.active_leases()) == {"dev1"}
+
+
+# --- node pools chosen when waking one namespace in off hours ----------------
+
+@pytest.fixture
+def weekend(setup):
+    """Saturday after the scheduled scale-down: userpool at 0 (3 saved), plus a second user pool."""
+    settings, kube, pools, scaler = setup
+    pools.pools["gpupool"] = NodePool("gpupool", "User", "NC6", 2, False, "Succeeded", False)
+    settings.fixed_now = datetime(2026, 10, 23, 21, 0, tzinfo=IST)
+    scaler.run_schedule()
+    settings.fixed_now = SATURDAY
+    pools.calls.clear()
+    return settings, kube, pools, scaler
+
+
+def test_wake_pool_choices_cover_user_pools_only(weekend):
+    _, _, _, scaler = weekend
+    choices = {c["pool"].name: c for c in scaler.wake_pool_choices()}
+    assert set(choices) == {"userpool", "gpupool"}  # never the system pool
+    assert (choices["userpool"]["suggested"], choices["userpool"]["max"], choices["userpool"]["saved"]) == (1, 3, 3)
+
+
+def test_wake_with_chosen_nodes_grows_only_those_pools(weekend):
+    _, kube, pools, scaler = weekend
+    scaler.wake_namespace("dev1", "alice", nodes={"userpool": 1, "gpupool": 0})
+    assert pools.calls == [("userpool", 1, True)]  # gpupool left at 0, not restored to 2
+    assert pools.get("gpupool").count == 0
+    assert kube.workloads[("dev1", "Deployment", "api")].replicas == 2
+    assert scaler.state.pool_counts()["userpool"] == 3  # Monday still restores the working-hours size
+
+
+def test_wake_with_chosen_nodes_never_shrinks(weekend):
+    _, _, pools, scaler = weekend
+    scaler.scale_pool("userpool", 2, "bob")
+    pools.calls.clear()
+    scaler.wake_namespace("dev1", "alice", nodes={"userpool": 1})
+    assert pools.calls == [] and pools.get("userpool").count == 2
+
+
+@pytest.mark.parametrize("nodes", [{"userpool": 4}, {"userpool": -1}, {"systempool": 2}, {"nope": 1}])
+def test_wake_with_invalid_node_counts_refused_before_scaling(weekend, nodes):
+    _, kube, pools, scaler = weekend
+    with pytest.raises(ValueError):
+        scaler.wake_namespace("dev1", "alice", nodes=nodes)
+    assert pools.calls == []
+    assert kube.workloads[("dev1", "Deployment", "api")].replicas == 0

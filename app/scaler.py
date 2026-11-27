@@ -2,16 +2,19 @@
 
 Sleeping a namespace:  suspend its Flux objects and Argo CD auto-sync -> save replicas & scale to 0
                        -> suspend CronJobs -> pause KEDA.
-Waking a namespace:    ensure user node pools have nodes -> restore replicas -> resume CronJobs -> resume KEDA
-                       -> resume Flux and Argo CD auto-sync.
+Waking:                node pools -> SIESTA_WAKE_FIRST_NAMESPACES, one entry at a time, each until ready -> the
+                       other namespaces. Inside a namespace: StatefulSets -> wait until ready -> Deployments
+                       -> resume CronJobs -> resume KEDA -> resume Flux and Argo CD auto-sync.
 GitOps is suspended first so it cannot put replicas back while we work, and resumed last so the
 sync it triggers starts from the restored state. Flux, Argo CD and KEDA are each optional
 (SIESTA_FLUX_ENABLED, SIESTA_ARGOCD_ENABLED, SIESTA_KEDA_ENABLED); with none, only replicas and CronJobs are touched.
 """
 
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import timedelta
+from fnmatch import fnmatch
 
 from app.config import Settings
 from app.kube import ArgoApp, FluxObject, Kube, KedaObject, Workload, matches_any
@@ -19,6 +22,9 @@ from app.nodepools import NodePool, NodePools
 from app.state import State
 
 log = logging.getLogger(__name__)
+
+# How often to check whether woken workloads are ready
+READY_POLL_SECONDS = 5
 
 
 @dataclass
@@ -59,6 +65,10 @@ class NamespaceStatus:
 
 
 class Scaler:
+    # Replaced in tests so waiting for readiness doesn't take real time
+    _sleep = staticmethod(time.sleep)
+    _monotonic = staticmethod(time.monotonic)
+
     def __init__(self, kube: Kube, pools: NodePools, state: State, settings: Settings) -> None:
         self.kube = kube
         self.pools = pools
@@ -169,21 +179,102 @@ class Scaler:
         self.state.audit(actor, "sleep", ns)
         log.info("namespace %s asleep", ns)
 
-    def wake_namespace(self, ns: str, actor: str, ensure_nodes: bool = True) -> None:
+    def wake_namespace(self, ns: str, actor: str, ensure_nodes: bool = True,
+                       nodes: dict[str, int] | None = None) -> None:
+        """Wake one namespace: StatefulSets, wait until ready, then Deployments and the rest.
+
+        `nodes` (pool -> count, chosen in the UI during off hours) grows just those pools, so waking one
+        namespace doesn't bring back every node; without it, user pools at 0 return to their saved size.
+        SIESTA_WAKE_FIRST_NAMESPACES only orders the scheduled wake and plays no part here."""
         self._check_modifiable(ns)
-        if ensure_nodes:
+        if nodes is not None:
+            self.grow_pools(nodes, actor)
+        elif ensure_nodes:
             self.ensure_nodes(actor)
+        if failures := self._wake_together([ns], actor, wait_for_deployments=False):
+            raise RuntimeError(f"failed to wake: {failures}")
+
+    # --- wake sequence ------------------------------------------------------
+
+    def wake_group(self, ns: str) -> int:
+        """Position in the wake order: the first SIESTA_WAKE_FIRST_NAMESPACES entry `ns` matches, or after all of them."""
+        patterns = self.settings.wake_first_namespaces
+        return next((i for i, p in enumerate(patterns) if fnmatch(ns, p)), len(patterns))
+
+    def _wake_in_order(self, namespaces: list[str], actor: str) -> list[str]:
+        """Wake namespaces group by group in wake order. Returns the namespaces that failed."""
+        last = len(self.settings.wake_first_namespaces)
+        failures = []
+        for group in sorted({self.wake_group(ns) for ns in namespaces}):
+            members = [ns for ns in namespaces if self.wake_group(ns) == group]
+            # A wake-first entry must be fully up before the next one; the last group isn't waited on
+            failures += self._wake_together(members, actor, wait_for_deployments=group < last)
+        return failures
+
+    def _wake_together(self, namespaces: list[str], actor: str, wait_for_deployments: bool) -> list[str]:
+        """StatefulSets in every namespace -> wait until ready -> Deployments -> (wait) -> CronJobs, KEDA, GitOps."""
+        failures: list[str] = []
+        for kind in ("StatefulSet", "Deployment"):
+            restored: list[Workload] = []
+            for ns in namespaces:
+                if ns in failures:
+                    continue
+                try:
+                    restored += self._restore_replicas(ns, kind)
+                except Exception:
+                    log.exception("failed to wake %ss in %s", kind, ns)
+                    failures.append(ns)
+            if kind == "StatefulSet" or wait_for_deployments:
+                self._wait_ready(restored, actor)
+        for ns in namespaces:
+            if ns in failures:
+                continue
+            try:
+                self.kube.resume_cronjobs(ns)
+                self._resume_keda(ns)
+                self._resume_flux(ns)
+                self._resume_argocd(ns)
+                if self.settings.in_off_window():
+                    self._set_lease(ns, actor)
+                self.state.audit(actor, "wake", ns)
+                log.info("namespace %s awake", ns)
+            except Exception:
+                log.exception("failed to wake %s", ns)
+                failures.append(ns)
+        return failures
+
+    def _restore_replicas(self, ns: str, kind: str) -> list[Workload]:
+        restored = []
         for w in self.kube.list_workloads(ns):
-            if w.original_replicas is not None:
+            if w.kind == kind and w.original_replicas is not None:
                 self.kube.scale_workload(w, w.original_replicas, original=None)
-        self.kube.resume_cronjobs(ns)
-        self._resume_keda(ns)
-        self._resume_flux(ns)
-        self._resume_argocd(ns)
-        if self.settings.in_off_window():
-            self._set_lease(ns, actor)
-        self.state.audit(actor, "wake", ns)
-        log.info("namespace %s awake", ns)
+                restored.append(w)
+        return restored
+
+    def _wait_ready(self, workloads: list[Workload], actor: str) -> None:
+        """Block until every workload has all its replicas ready, or SIESTA_WAKE_READY_TIMEOUT_SECONDS passes.
+        On timeout the wake carries on (logged and audited) rather than leaving the rest asleep."""
+        timeout = self.settings.wake_ready_timeout_seconds
+        pending = [w for w in workloads if (w.original_replicas or 0) > 0]
+        if not pending or timeout <= 0:
+            return
+        deadline = self._monotonic() + timeout
+        while True:
+            pending = self._not_ready(pending)
+            if not pending:
+                return
+            if self._monotonic() >= deadline:
+                break
+            self._sleep(READY_POLL_SECONDS)
+        names = ", ".join(f"{w.kind}/{w.namespace}/{w.name}" for w in pending)
+        log.warning("not ready after %ss, carrying on: %s", timeout, names)
+        self.state.audit(actor, "wake-timeout", names, f"not ready after {timeout}s")
+
+    def _not_ready(self, workloads: list[Workload]) -> list[Workload]:
+        current = {(w.namespace, w.kind, w.name): w
+                   for ns in {w.namespace for w in workloads} for w in self.kube.list_workloads(ns)}
+        return [w for w in workloads
+                if (now := current.get((w.namespace, w.kind, w.name))) is not None and now.ready < now.replicas]
 
     def set_owner(self, ns: str, owner: str, actor: str) -> None:
         """Record who to ask about a namespace. Empty clears it."""
@@ -254,6 +345,32 @@ class Scaler:
             if not pool.is_system and self.weekend_count(pool) is not None and pool.count == 0:
                 self.scale_pool(pool.name, saved.get(pool.name, self.settings.default_wake_node_count), actor)
 
+    def wake_pool_choices(self) -> list[dict]:
+        """User pools a namespace wake may grow, for the UI to ask how many nodes each should have.
+        `suggested` is the current size, or SIESTA_DEFAULT_WAKE_NODE_COUNT for a pool at 0; `max` is the
+        saved working-hours size (waking one namespace never needs more than the whole working day had)."""
+        saved = self.state.pool_counts()
+        choices = []
+        for pool in self.pools.list():
+            if pool.is_system or self.weekend_count(pool) is None:
+                continue
+            ceiling = max(saved.get(pool.name, self.settings.default_wake_node_count), pool.count)
+            suggested = pool.count or min(self.settings.default_wake_node_count, ceiling)
+            choices.append({"pool": pool, "saved": saved.get(pool.name), "suggested": suggested, "max": ceiling})
+        return choices
+
+    def grow_pools(self, nodes: dict[str, int], actor: str) -> None:
+        """Grow each listed pool to the given count. Never shrinks: other awake namespaces may be using the nodes."""
+        choices = {c["pool"].name: c for c in self.wake_pool_choices()}
+        for name, count in nodes.items():
+            if name not in choices:
+                raise ValueError(f"node pool {name} can't be scaled when waking a namespace")
+            if not 0 <= count <= choices[name]["max"]:
+                raise ValueError(f"node pool {name} takes 0 to {choices[name]['max']} nodes")
+        for name, count in nodes.items():
+            if count > choices[name]["pool"].count:
+                self.scale_pool(name, count, actor)
+
     def sleep_pools(self, actor: str, overwrite_saved: bool | None = None) -> None:
         # User pools first: their pods move to the system pool, which is shrunk last
         for pool in sorted(self.pools.list(), key=lambda p: p.is_system):
@@ -320,13 +437,7 @@ class Scaler:
     def scale_up_all(self) -> None:
         actor = "schedule"
         self.restore_pools(actor)
-        failures = []
-        for ns in self.managed_namespaces():
-            try:
-                self.wake_namespace(ns, actor, ensure_nodes=False)
-            except Exception:
-                log.exception("failed to wake %s", ns)
-                failures.append(ns)
+        failures = self._wake_in_order(self.managed_namespaces(), actor)
         self.state.clear_leases()
         if failures:
             raise RuntimeError(f"failed to wake: {failures}")

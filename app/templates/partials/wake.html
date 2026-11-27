@@ -1,0 +1,30 @@
+<dialog class="modal" aria-labelledby="wake-title">
+  <form hx-post="/namespaces/{{ ns }}/wake" hx-target="#flash" hx-on::after-request="this.closest('dialog').close()">
+    <h3 id="wake-title">Wake {{ ns }}</h3>
+    <p class="muted">It's off hours, so only the nodes you ask for come up. Pools are grown, never shrunk,
+      and go back down once no namespace has a lease.</p>
+    {% if choices %}
+    <table>
+      <tr><th>Node pool</th><th>Now</th><th>Working hours</th><th>Nodes</th></tr>
+      {% for c in choices %}
+      <tr>
+        <td>{{ c.pool.name }} <span class="muted">{{ c.pool.vm_size }}</span></td>
+        <td>{{ c.pool.count }}</td>
+        <td class="muted">{{ c.saved if c.saved is not none else '—' }}</td>
+        <td>
+          <input type="hidden" name="pool" value="{{ c.pool.name }}">
+          <input type="number" name="count" value="{{ c.suggested }}" min="{{ c.pool.count }}" max="{{ c.max }}"
+                 required aria-label="Nodes in {{ c.pool.name }}">
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% else %}
+    <p>No user node pools can be scaled; {{ ns }} will run on the nodes that are up.</p>
+    {% endif %}
+    <div class="actions">
+      <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="submit" class="primary">Wake</button>
+    </div>
+  </form>
+</dialog>

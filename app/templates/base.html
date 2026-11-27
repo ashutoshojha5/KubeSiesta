@@ -48,6 +48,12 @@
     button.info[aria-expanded=true] { background:var(--accent); color:#fff; border-color:var(--accent); }
     tr[hidden] { display:none; }
     button.link { border:none; background:none; color:var(--accent); padding:0; }
+    dialog.modal { border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--fg);
+             padding:18px 20px; width:min(520px, calc(100vw - 32px)); }
+    dialog.modal::backdrop { background:rgb(0 0 0 / 40%); }
+    dialog.modal h3 { margin:0 0 6px; font-size:16px; }
+    dialog.modal p { margin:0 0 12px; white-space:normal; }
+    dialog.modal .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
   </style>
 </head>
 {% block body %}{% endblock %}

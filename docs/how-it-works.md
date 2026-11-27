@@ -22,7 +22,7 @@ Every `SIESTA_SCHEDULE_INTERVAL_SECONDS` the scheduler checks where it is:
   2. Shrink node pools to their off-hours size (see [Node pools](#node-pools)), user pools first, system pools last.
 - **An off window has ended** and the app scaled it down: scale everything up.
   1. Bring node pools back to their saved size, system pools first.
-  2. Wake every managed namespace.
+  2. Wake every managed namespace, in the [wake-up order](#wake-up-order).
 - **Inside an off window**: expire leases (see [Leases](#leases)).
 
 Each window is handled once, and the app records which windows it has handled in its state database. If the pod was down when a window started or ended, it catches up on its next run. A window it never scaled down (for example because the app was installed mid-weekend) is not scaled up, so namespaces someone put to sleep by hand stay asleep.
@@ -33,8 +33,8 @@ If any namespace fails to go to sleep, the node pools are **left up** on purpose
 
 | Step | Sleep | Wake |
 |---|---|---|
-| 1 | Suspend Flux / turn off Argo CD auto-sync for the namespace *(if enabled)* | Bring user node pools at 0 back up |
-| 2 | Save each Deployment's and StatefulSet's replicas in a `<prefix>/original-replicas` annotation, then scale it to 0 | Restore replicas from that annotation and remove it |
+| 1 | Suspend Flux / turn off Argo CD auto-sync for the namespace *(if enabled)* | Bring nodes up: during off hours the pools and counts chosen in the pop-up (see [Leases](#leases)), otherwise user pools at 0 back to their saved size |
+| 2 | Save each Deployment's and StatefulSet's replicas in a `<prefix>/original-replicas` annotation, then scale it to 0 | Restore StatefulSets from that annotation, wait until they are ready, then restore Deployments (see [Wake-up order](#wake-up-order)) |
 | 3 | Suspend CronJobs | Resume the CronJobs it suspended |
 | 4 | Pause KEDA ScaledObjects/ScaledJobs *(if enabled)* | Resume the KEDA objects it paused |
 | 5 | | Resume Flux / restore Argo CD auto-sync and ask them to sync now |
@@ -42,6 +42,23 @@ If any namespace fails to go to sleep, the node pools are **left up** on purpose
 GitOps is paused first so it can't put replicas back while the app works, and resumed last so the sync it triggers starts from the restored state.
 
 Everything the app pauses is marked with a `<prefix>/...` annotation, and it only resumes what it marked. A CronJob, Flux object, Application or KEDA object that someone else had already paused stays paused after a wake.
+
+## Wake-up order
+
+Applications usually need their data stores before they can start, so waking follows a fixed order:
+
+1. **Node pools** come back (system pools first), so the pods have somewhere to run.
+2. **Namespaces listed in `SIESTA_WAKE_FIRST_NAMESPACES`**, one entry at a time in list order, for example `["databases", "messaging*"]`. Each entry is woken completely and the app waits until all its StatefulSets and Deployments are ready before moving to the next entry.
+3. **Every other namespace** (the applications), together:
+   1. all their StatefulSets start, and the app waits until they are ready;
+   2. then all their Deployments start;
+   3. then CronJobs, KEDA objects and GitOps are resumed.
+
+"Ready" means every replica reports ready. On EKS, nodes join the cluster a few minutes after their Auto Scaling Group grows; pods wait as Pending meanwhile, so that time counts towards the wait too.
+
+A step that isn't ready within `SIESTA_WAKE_READY_TIMEOUT_SECONDS` (default 600) doesn't block the wake: the app logs it, writes a `wake-timeout` entry with the workloads that weren't ready to the audit log, and carries on. Set the timeout to `0` to keep the order without waiting.
+
+`SIESTA_WAKE_FIRST_NAMESPACES` only applies to the scheduled wake at the end of off hours. Waking a namespace from the UI wakes just that namespace, still StatefulSets before Deployments; if it needs a namespace that is asleep, wake that one first.
 
 A namespace's **state** in the UI comes from these markers:
 
@@ -56,8 +73,8 @@ A namespace's **state** in the UI comes from these markers:
 
 During off hours anyone with access to the UI can wake a namespace. Waking it:
 
-1. brings user node pools at 0 back to their saved size (or `SIESTA_DEFAULT_WAKE_NODE_COUNT` if none was saved),
-2. wakes the namespace,
+1. asks in a pop-up how many nodes each user node pool should have, suggesting the current size, or `SIESTA_DEFAULT_WAKE_NODE_COUNT` for a pool at 0, up to its saved working-hours size. One namespace rarely needs every node, so only what you ask for comes up. Pools are only grown, never shrunk (other woken namespaces may be using them), and growing them doesn't change the size restored when off hours end,
+2. wakes the namespace, StatefulSets before Deployments (see [Wake-up order](#wake-up-order)),
 3. gives it a **lease** of `SIESTA_LEASE_HOURS`. **Extend** in the UI resets the lease to the full length.
 
 On each scheduler run during off hours:

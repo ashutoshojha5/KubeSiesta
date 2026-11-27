@@ -85,6 +85,8 @@ The defaults set in `values.yaml`:
 | `SIESTA_NIGHTLY_ENABLED` | `false` |
 | `SIESTA_NIGHTLY_START_TIME` / `_END_TIME` | `"21:00"` / `"07:00"` |
 | `SIESTA_LEASE_HOURS` | `8` |
+| `SIESTA_WAKE_FIRST_NAMESPACES` | `[]` |
+| `SIESTA_WAKE_READY_TIMEOUT_SECONDS` | `600` |
 | `SIESTA_STATE_DB_PATH` | `/data/kube-siesta.db` (the state volume is mounted at `/data`) |
 | `SIESTA_SCHEDULE_INTERVAL_SECONDS` | `300` |
 | `SIESTA_LABEL_PREFIX` | `kube-siesta.example.com` |

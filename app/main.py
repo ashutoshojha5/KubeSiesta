@@ -142,7 +142,7 @@ def namespaces_partial(request: Request, scaler: ScalerDep, show_all: bool = Fal
     statuses = [scaler.namespace_status(ns, leases, owners) for ns in names]
     return templates.TemplateResponse(request, "partials/namespaces.html",
                                       {"namespaces": statuses, "show_all": show_all,
-                                       "settings": get_settings()})
+                                       "off_hours": get_settings().in_off_window(), "settings": get_settings()})
 
 
 @app.get("/partials/namespaces/{ns}", response_class=HTMLResponse)
@@ -170,6 +170,7 @@ def _config_sections(settings) -> list[tuple[str, list[tuple[str, str, str]]]]:
     groups = [
         ("Cluster", ["provider", *cloud, "protected_nodepools", "weekend_node_counts", "default_wake_node_count"]),
         ("Namespaces", ["managed_namespaces", "protected_namespaces"]),
+        ("Wake-up order", ["wake_first_namespaces", "wake_ready_timeout_seconds"]),
         ("GitOps / autoscaling", ["flux_enabled", "flux_namespace", "require_flux_isolation", "argocd_enabled",
                                   "argocd_namespace", "require_argocd_isolation", "keda_enabled"]),
         ("Schedule", ["timezone", "weekend_start_day", "weekend_start_time", "weekend_end_day", "weekend_end_time",
@@ -213,10 +214,33 @@ def sleep_ns(ns: str, who: Actor, scaler: ScalerDep, background: BackgroundTasks
     return _queue(background, f"sleep {ns}", lambda: scaler.sleep_namespace(ns, who))
 
 
-@app.post("/namespaces/{ns}/wake", response_class=HTMLResponse)
-def wake_ns(ns: str, who: Actor, scaler: ScalerDep, background: BackgroundTasks):
+@app.get("/namespaces/{ns}/wake-form", response_class=HTMLResponse)
+def wake_form(request: Request, ns: str, scaler: ScalerDep):
+    """Off-hours pop-up asking how many nodes each user pool should have for this namespace."""
     _modifiable(scaler, ns)
-    return _queue(background, f"wake {ns}", lambda: scaler.wake_namespace(ns, who))
+    return templates.TemplateResponse(request, "partials/wake.html",
+                                      {"ns": ns, "choices": scaler.wake_pool_choices(), "settings": get_settings()})
+
+
+@app.post("/namespaces/{ns}/wake", response_class=HTMLResponse)
+def wake_ns(ns: str, who: Actor, scaler: ScalerDep, background: BackgroundTasks,
+            pool: Annotated[list[str], Form()] = [], count: Annotated[list[int], Form()] = []):
+    """Without pool/count the user pools at 0 come back to their saved size; with them (the off-hours
+    pop-up) only the listed pools are grown, to the given counts."""
+    _modifiable(scaler, ns)
+    if not pool:
+        return _queue(background, f"wake {ns}", lambda: scaler.wake_namespace(ns, who))
+    if len(pool) != len(count):
+        raise HTTPException(400, "pool and count must be given in pairs")
+    nodes = dict(zip(pool, count))
+    choices = {c["pool"].name: c for c in scaler.wake_pool_choices()}
+    for name, n in nodes.items():
+        if name not in choices:
+            raise HTTPException(400, f"node pool {name} can't be scaled when waking a namespace")
+        if not 0 <= n <= choices[name]["max"]:
+            raise HTTPException(400, f"node pool {name} takes 0 to {choices[name]['max']} nodes")
+    sizes = ", ".join(f"{name} {n}" for name, n in nodes.items())
+    return _queue(background, f"wake {ns} ({sizes})", lambda: scaler.wake_namespace(ns, who, nodes=nodes))
 
 
 @app.post("/namespaces/{ns}/owner", response_class=HTMLResponse)

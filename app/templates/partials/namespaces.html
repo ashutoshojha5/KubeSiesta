@@ -31,7 +31,12 @@
     <td class="muted">{{ ns.lease_until[:16].replace('T', ' ') if ns.lease_until else '—' }}</td>
     <td>
       {% if ns.state != 'awake' %}
+      {% if off_hours %}
+      {# Off hours: ask how many nodes to bring up instead of restoring every pool #}
+      <button class="primary" hx-get="/namespaces/{{ ns.name }}/wake-form" hx-target="#dialog">Wake…</button>
+      {% else %}
       <button class="primary" hx-post="/namespaces/{{ ns.name }}/wake" hx-target="#flash">Wake</button>
+      {% endif %}
       {% endif %}
       {% if ns.state != 'asleep' and ns.state != 'empty' %}
       <button hx-post="/namespaces/{{ ns.name }}/sleep" hx-target="#flash"

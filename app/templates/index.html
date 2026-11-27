@@ -16,6 +16,7 @@
     Namespaces you wake stay up for {{ settings.lease_hours }}h, then go back to sleep unless you extend them.</div>
   {% endif %}
   <div id="flash" aria-live="polite"></div>
+  <div id="dialog"></div>
 
   <section>
     <h2>Node pools</h2>
@@ -38,6 +39,10 @@
   </section>
 </main>
 <script>
+  // Open pop-ups (e.g. the off-hours wake form) once they are loaded into #dialog
+  document.body.addEventListener("htmx:afterSwap", e => {
+    if (e.detail.target.id === "dialog") e.detail.target.querySelector("dialog")?.showModal();
+  });
   // Show request errors (e.g. "Set your name first") in the flash area
   document.body.addEventListener("htmx:responseError", e => {
     let msg = e.detail.xhr.responseText;
