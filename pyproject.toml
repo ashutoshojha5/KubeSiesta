@@ -1,6 +1,6 @@
 [project]
 name = "kube-siesta"
-version = "1.0.0"
+version = "1.1.0"
 description = "Weekend scale-down and on-demand scale-up of AKS/EKS node pools and workloads"
 requires-python = ">=3.15"
 license = "MIT"
