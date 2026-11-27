@@ -196,3 +196,13 @@ def test_working_hours_wake_needs_no_pop_up(client, monkeypatch):
     finally:
         app.dependency_overrides.clear()
         get_settings.cache_clear()
+
+
+def test_off_hours_hides_and_refuses_single_workload_scaling(off_hours):
+    client, kube, pools = off_hours
+    detail = client.get("/partials/namespaces/dev1").text
+    assert "/workloads/" not in detail and "disabled during off hours" in detail
+    r = client.post("/namespaces/dev1/workloads/Deployment/api/scale", data={"replicas": "1"})
+    assert r.status_code == 403 and kube.workloads[("dev1", "Deployment", "api")].replicas == 0
+    assert client.post("/nodepools/userpool/scale", data={"count": "1"}).status_code == 200  # pools still allowed
+    assert pools.calls == [("userpool", 1, True)]

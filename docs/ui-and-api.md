@@ -38,7 +38,7 @@ Lists the managed namespaces and any namespace with an active lease. **Show all 
 | **Sleep** | Scales everything to 0 and remembers the counts. Asks for confirmation. |
 | **Extend** | Resets the lease to the full `SIESTA_LEASE_HOURS`. |
 
-**Scaling a single workload** (0 to 20 replicas) also pauses Flux, Argo CD and KEDA for the namespace, so they don't undo it, and remembers the original count. **Wake** later restores every workload to its original count and resumes everything. During off hours, scaling a workload up also starts a lease.
+**Scaling a single workload** (0 to 20 replicas, working hours only) also pauses Flux, Argo CD and KEDA for the namespace, so they don't undo it, and remembers the original count. **Wake** later restores every workload to its original count and resumes everything. During off hours single workloads can't be scaled (the Scale controls are hidden and the API returns `403`); wake the namespace instead.
 
 ## Activity
 

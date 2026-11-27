@@ -148,7 +148,8 @@ def namespaces_partial(request: Request, scaler: ScalerDep, show_all: bool = Fal
 @app.get("/partials/namespaces/{ns}", response_class=HTMLResponse)
 def workloads_partial(request: Request, ns: str, scaler: ScalerDep):
     return templates.TemplateResponse(request, "partials/workloads.html",
-                                      {"ns": scaler.namespace_status(ns), "settings": get_settings()})
+                                      {"ns": scaler.namespace_status(ns), "off_hours": get_settings().in_off_window(),
+                                       "settings": get_settings()})
 
 
 @app.get("/partials/activity", response_class=HTMLResponse)
@@ -260,6 +261,8 @@ def extend_ns(ns: str, who: Actor, scaler: ScalerDep, background: BackgroundTask
 def scale_workload(ns: str, kind: str, name: str, replicas: Annotated[int, Form(ge=0, le=20)],
                    who: Actor, scaler: ScalerDep, background: BackgroundTasks):
     _modifiable(scaler, ns)
+    if get_settings().in_off_window():
+        raise HTTPException(403, "Scaling single workloads is disabled during off hours; wake the namespace instead")
     if kind not in WORKLOAD_KINDS:
         raise HTTPException(400, f"unsupported kind {kind}")
     return _queue(background, f"scale {kind} {ns}/{name} to {replicas}",

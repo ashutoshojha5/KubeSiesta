@@ -9,7 +9,7 @@
       <td><span class="{{ 'awake' if w.replicas and w.ready == w.replicas else ('partial' if w.replicas else 'asleep') }}">{{ w.ready }} / {{ w.replicas }}</span></td>
       <td class="muted">{{ w.original_replicas if w.original_replicas is not none else '—' }}</td>
       <td>
-        {% if not ns.protected %}
+        {% if not ns.protected and not off_hours %}
         <form class="inline" hx-post="/namespaces/{{ ns.name }}/workloads/{{ w.kind }}/{{ w.name }}/scale" hx-target="#flash">
           <input type="number" name="replicas" min="0" max="20"
                  value="{{ w.replicas or w.original_replicas or 1 }}">
@@ -21,6 +21,10 @@
     {% endfor %}
   </table>
   {% set held = [] %}{% if settings.flux_enabled %}{% set _ = held.append('Flux') %}{% endif %}{% if settings.argocd_enabled %}{% set _ = held.append('Argo CD auto-sync') %}{% endif %}{% if settings.keda_enabled %}{% set _ = held.append('KEDA') %}{% endif %}
+  {% if off_hours %}
+  <p class="muted">Scaling single workloads is disabled during off hours. Use <b>Wake…</b> to bring up the whole namespace.</p>
+  {% else %}
   <p class="muted">Scaling a single workload{% if held %} pauses {{ held|join(' and ') }}{% endif %} for {{ ns.name }}. Use <b>Wake</b> to restore every workload{% if held %} and resume {{ held|join(' and ') }}{% endif %}.</p>
+  {% endif %}
   {% endif %}
 </div>

@@ -296,8 +296,11 @@ class Scaler:
 
     def scale_workload(self, ns: str, kind: str, name: str, replicas: int, actor: str) -> None:
         """Scale one Deployment/StatefulSet. Flux, Argo CD and KEDA for the namespace are suspended so it is not
-        reverted; waking the namespace later restores every workload and resumes them."""
+        reverted; waking the namespace later restores every workload and resumes them.
+        Not allowed during off hours: there a whole namespace is woken, with the nodes chosen for it."""
         self._check_modifiable(ns)
+        if self.settings.in_off_window():
+            raise PermissionError("scaling single workloads is disabled during off hours; wake the namespace instead")
         w = next((w for w in self.kube.list_workloads(ns) if w.kind == kind and w.name == name), None)
         if w is None:
             raise LookupError(f"{kind} {ns}/{name} not found")
@@ -308,8 +311,6 @@ class Scaler:
         self._pause_keda(ns)
         original = w.original_replicas if w.original_replicas is not None else w.replicas
         self.kube.scale_workload(w, replicas, original=original)
-        if replicas > 0 and self.settings.in_off_window():
-            self._set_lease(ns, actor)
         self.state.audit(actor, "scale", f"{kind}/{ns}/{name}", f"{w.replicas} -> {replicas}")
 
     # --- node pools ---------------------------------------------------------

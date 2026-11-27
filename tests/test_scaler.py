@@ -851,3 +851,12 @@ def test_wake_with_invalid_node_counts_refused_before_scaling(weekend, nodes):
         scaler.wake_namespace("dev1", "alice", nodes=nodes)
     assert pools.calls == []
     assert kube.workloads[("dev1", "Deployment", "api")].replicas == 0
+
+
+def test_single_workload_scaling_refused_during_off_hours(weekend):
+    _, kube, pools, scaler = weekend
+    with pytest.raises(PermissionError, match="off hours"):
+        scaler.scale_workload("dev1", "Deployment", "api", 1, "alice")
+    assert kube.workloads[("dev1", "Deployment", "api")].replicas == 0 and pools.calls == []
+    scaler.scale_pool("userpool", 1, "alice")  # node pools can still be scaled
+    assert pools.calls == [("userpool", 1, True)]
