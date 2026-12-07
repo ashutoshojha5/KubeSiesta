@@ -38,6 +38,7 @@ class NamespaceStatus:
     keda: list[KedaObject] = field(default_factory=list)
     lease_until: str | None = None
     owner: str = ""
+    manual_wake: bool = False  # skipped by the scheduled wake; woken by hand
 
     @property
     def running(self) -> int:
@@ -88,6 +89,14 @@ class Scaler:
             return True
         return matches_any(ns, self.settings.protected_namespaces)
 
+    def is_manual_wake_namespace(self, ns: str) -> bool:
+        """Slept by the schedule but left asleep when off hours end (SIESTA_MANUAL_WAKE_NAMESPACES)."""
+        return matches_any(ns, self.settings.manual_wake_namespaces)
+
+    def is_manual_wake_pool(self, name: str) -> bool:
+        """Scaled down by the schedule but left down when off hours end (SIESTA_MANUAL_WAKE_NODEPOOLS)."""
+        return matches_any(name, self.settings.manual_wake_nodepools)
+
     def managed_namespaces(self) -> list[str]:
         return [ns for ns in self.kube.list_namespaces() if self.is_managed(ns) and not self.is_protected(ns)]
 
@@ -104,6 +113,7 @@ class Scaler:
             keda=self._keda_objects(ns),
             lease_until=leases.get(ns, {}).get("until"),
             owner=owners.get(ns, ""),
+            manual_wake=self.is_manual_wake_namespace(ns),
         )
 
     def _check_modifiable(self, ns: str) -> None:
@@ -183,8 +193,9 @@ class Scaler:
                        nodes: dict[str, int] | None = None) -> None:
         """Wake one namespace: StatefulSets, wait until ready, then Deployments and the rest.
 
-        `nodes` (pool -> count, chosen in the UI during off hours) grows just those pools, so waking one
-        namespace doesn't bring back every node; without it, user pools at 0 return to their saved size.
+        `nodes` (pool -> count, chosen in the UI during off hours or while user pools are down) grows just those
+        pools, so waking one namespace doesn't bring back every node; without it, user pools at 0 return to their
+        saved size (except manual-wake pools, which stay down).
         SIESTA_WAKE_FIRST_NAMESPACES only orders the scheduled wake and plays no part here."""
         self._check_modifiable(ns)
         if nodes is not None:
@@ -340,25 +351,46 @@ class Scaler:
         return self.settings.weekend_node_counts.get(pool.name, default)
 
     def ensure_nodes(self, actor: str) -> None:
-        """Bring every user node pool that is at 0 back to its saved count."""
+        """Bring every user node pool that is at 0 back to its saved count. Manual-wake pools are left
+        alone: they only come up when scaled by hand or asked for in the wake pop-up."""
         saved = self.state.pool_counts()
         for pool in self.pools.list():
-            if not pool.is_system and self.weekend_count(pool) is not None and pool.count == 0:
+            if (not pool.is_system and self.weekend_count(pool) is not None and pool.count == 0
+                    and not self.is_manual_wake_pool(pool.name)):
                 self.scale_pool(pool.name, saved.get(pool.name, self.settings.default_wake_node_count), actor)
 
     def wake_pool_choices(self) -> list[dict]:
         """User pools a namespace wake may grow, for the UI to ask how many nodes each should have.
         `suggested` is the current size, or SIESTA_DEFAULT_WAKE_NODE_COUNT for a pool at 0; `max` is the
-        saved working-hours size (waking one namespace never needs more than the whole working day had)."""
+        saved working-hours size (waking one namespace never needs more than the whole working day had).
+        During working hours a manual-wake pool at 0 is suggested 0 while other user pools are up, so waking
+        an ordinary namespace doesn't bring up e.g. a GPU pool by accident."""
         saved = self.state.pool_counts()
+        pools = self.pools.list()
+        other_user_pool_up = any(not p.is_system and self.weekend_count(p) is not None and p.count > 0 for p in pools)
         choices = []
-        for pool in self.pools.list():
+        for pool in pools:
             if pool.is_system or self.weekend_count(pool) is None:
                 continue
             ceiling = max(saved.get(pool.name, self.settings.default_wake_node_count), pool.count)
-            suggested = pool.count or min(self.settings.default_wake_node_count, ceiling)
+            if pool.count > 0:
+                suggested = pool.count
+            elif (not self.settings.in_off_window() and self.is_manual_wake_pool(pool.name)
+                  and other_user_pool_up):
+                suggested = 0
+            else:
+                suggested = min(self.settings.default_wake_node_count, ceiling)
             choices.append({"pool": pool, "saved": saved.get(pool.name), "suggested": suggested, "max": ceiling})
         return choices
+
+    def wake_needs_node_prompt(self) -> bool:
+        """Whether waking a namespace should first ask how many nodes to bring up: always during off hours,
+        and during working hours while a user pool is down (or a manual-wake pool is below its saved size)."""
+        if self.settings.in_off_window():
+            return True
+        return any(c["pool"].count == 0
+                   or (self.is_manual_wake_pool(c["pool"].name) and c["pool"].count < c["max"])
+                   for c in self.wake_pool_choices())
 
     def grow_pools(self, nodes: dict[str, int], actor: str) -> None:
         """Grow each listed pool to the given count. Never shrinks: other awake namespaces may be using the nodes."""
@@ -373,17 +405,23 @@ class Scaler:
                 self.scale_pool(name, count, actor)
 
     def sleep_pools(self, actor: str, overwrite_saved: bool | None = None) -> None:
+        saved = self.state.pool_counts()
         # User pools first: their pods move to the system pool, which is shrunk last
         for pool in sorted(self.pools.list(), key=lambda p: p.is_system):
             target = self.weekend_count(pool)
             if target is not None and pool.count > target:
-                self.scale_pool(pool.name, target, actor, overwrite_saved)
+                overwrite = overwrite_saved
+                # A manual-wake pool only partly woken during working hours keeps its saved working-hours
+                # size; it is still saved when there is none yet or ops grew it past the saved size
+                if overwrite and self.is_manual_wake_pool(pool.name) and saved.get(pool.name, 0) >= pool.count:
+                    overwrite = False
+                self.scale_pool(pool.name, target, actor, overwrite)
 
     def restore_pools(self, actor: str) -> None:
-        """Return every scaled pool to its saved size, system pools first."""
+        """Return every scaled pool to its saved size, system pools first. Manual-wake pools stay down."""
         saved = self.state.pool_counts()
         for pool in sorted(self.pools.list(), key=lambda p: not p.is_system):
-            if self.weekend_count(pool) is None:
+            if self.weekend_count(pool) is None or self.is_manual_wake_pool(pool.name):
                 continue
             target = saved.get(pool.name, self.settings.default_wake_node_count if pool.count == 0 else pool.count)
             if pool.count < target:
@@ -438,7 +476,9 @@ class Scaler:
     def scale_up_all(self) -> None:
         actor = "schedule"
         self.restore_pools(actor)
-        failures = self._wake_in_order(self.managed_namespaces(), actor)
+        # Manual-wake namespaces stay asleep until someone wakes them
+        to_wake = [ns for ns in self.managed_namespaces() if not self.is_manual_wake_namespace(ns)]
+        failures = self._wake_in_order(to_wake, actor)
         self.state.clear_leases()
         if failures:
             raise RuntimeError(f"failed to wake: {failures}")

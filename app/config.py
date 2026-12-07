@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     managed_namespaces: list[str]
     # Namespaces the UI will never modify
     protected_namespaces: list[str]
+    # Managed namespaces (fnmatch patterns) put to sleep on schedule, but skipped by the scheduled wake
+    # when off hours end; they stay asleep until woken manually (use ["*"] for all managed namespaces)
+    manual_wake_namespaces: list[str] = []
 
     # Which cloud the node pools live in. Only the settings for the chosen provider are required.
     provider: Literal["aks", "eks"] = "aks"
@@ -42,6 +45,9 @@ class Settings(BaseSettings):
     # Node count per pool during the off window. User pools not listed go to 0;
     # System pools not listed are left alone (AKS needs at least 1 node in them).
     weekend_node_counts: dict[str, int]
+    # Node pools (fnmatch patterns) scaled down on schedule, but skipped by the scheduled wake when off
+    # hours end; they stay down until scaled up manually (use ["*"] for all scaled pools)
+    manual_wake_nodepools: list[str] = []
     # Count used when waking a pool that has no saved count
     default_wake_node_count: int
 

@@ -14,6 +14,7 @@ The app reads every setting from a `SIESTA_*` environment variable. In the clust
 |---|---|---|
 | `SIESTA_MANAGED_NAMESPACES` | required | Namespaces put to sleep when off hours start and woken when they end, as [fnmatch](https://docs.python.org/3/library/fnmatch.html) patterns: `dev*` matches `dev1` and `dev-api`; `?` matches one character. The UI lists these by default. |
 | `SIESTA_PROTECTED_NAMESPACES` | required | Namespaces the app never changes and never lists, as fnmatch patterns. Include the namespace KubeSiesta runs in, `kube-*`, and shared infrastructure (ingress controller, cert-manager, monitoring). Protected wins when a namespace matches both lists. |
+| `SIESTA_MANUAL_WAKE_NAMESPACES` | `[]` | Managed namespaces that the schedule puts to sleep when off hours start but does **not** wake when they end, as fnmatch patterns; `["*"]` for every managed namespace. They stay asleep until someone wakes them from the UI, where they are marked **· manual wake**. Waking one during working hours sets no lease, so it stays up until the next off window. |
 
 The Flux namespace (when Flux is enabled) and the Argo CD namespace (when Argo CD is enabled) are always protected, whether listed or not.
 
@@ -48,7 +49,8 @@ See [AKS and EKS](clouds.md) for how pools are found and scaled.
 |---|---|---|
 | `SIESTA_PROTECTED_NODEPOOLS` | required | Pools never scaled, by the schedule or from the UI. Use `[]` for none. |
 | `SIESTA_WEEKEND_NODE_COUNTS` | required | Node count per pool during off hours (weekly and nightly), e.g. `{"systempool": 1, "batch": 2}`. User pools not listed go to 0; system pools not listed are left alone. Use `{}` to take every user pool to 0. |
-| `SIESTA_DEFAULT_WAKE_NODE_COUNT` | required | Node count used when a pool at 0 has to come up and no working-hours size was saved for it, e.g. a pool someone scaled to 0 by hand. Also the count the off-hours wake pop-up suggests for a pool at 0. |
+| `SIESTA_MANUAL_WAKE_NODEPOOLS` | `[]` | Pools that the schedule scales down when off hours start but does **not** scale back up when they end, as fnmatch patterns, e.g. `["gpu*"]`; `["*"]` for every scaled pool (system pools included). They stay at their off-hours size until scaled up by hand in the **Node pools** table, or until someone asks for nodes in them in the wake pop-up; waking a namespace never brings them up by itself. Their saved working-hours size is kept when they were only partly scaled up. Marked **· manual wake** in the UI. |
+| `SIESTA_DEFAULT_WAKE_NODE_COUNT` | required | Node count used when a pool at 0 has to come up and no working-hours size was saved for it, e.g. a pool someone scaled to 0 by hand. Also the count the wake pop-up suggests for a pool at 0. |
 
 Pools with the cluster autoscaler enabled are never scaled, whatever these settings say.
 

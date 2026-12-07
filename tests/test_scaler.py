@@ -860,3 +860,138 @@ def test_single_workload_scaling_refused_during_off_hours(weekend):
     assert kube.workloads[("dev1", "Deployment", "api")].replicas == 0 and pools.calls == []
     scaler.scale_pool("userpool", 1, "alice")  # node pools can still be scaled
     assert pools.calls == [("userpool", 1, True)]
+
+
+# --- manual wake: namespaces and node pools left down when off hours end -----
+
+FRIDAY_NIGHT = datetime(2026, 10, 23, 21, 0, tzinfo=IST)
+MONDAY_MORNING = datetime(2026, 10, 26, 7, 0, tzinfo=IST)
+
+
+def test_manual_wake_namespaces_stay_asleep_after_off_hours(setup):
+    settings, kube, pools, scaler = setup
+    settings.manual_wake_namespaces = ["dev*"]
+    settings.wake_first_namespaces = ["dev1"]  # being first in the wake order doesn't wake it either
+    at(settings, scaler, FRIDAY_NIGHT)
+    assert api_replicas(kube) == 0
+    assert kube.workloads[("monitoring", "Deployment", "grafana")].replicas == 0
+    at(settings, scaler, MONDAY_MORNING)
+    assert kube.workloads[("monitoring", "Deployment", "grafana")].replicas == 1
+    assert api_replicas(kube) == 0
+    assert kube.workloads[("dev1", "StatefulSet", "mongo")].replicas == 0
+    status = scaler.namespace_status("dev1")
+    assert status.state == "asleep" and status.manual_wake
+    assert not scaler.namespace_status("monitoring").manual_wake
+    assert pools.get("userpool").count == 3  # pools not listed still come back
+
+
+def test_manual_wake_everything_leaves_cluster_down(setup):
+    settings, kube, pools, scaler = setup
+    settings.manual_wake_namespaces = ["*"]
+    settings.manual_wake_nodepools = ["*"]
+    at(settings, scaler, FRIDAY_NIGHT)
+    assert (pools.get("userpool").count, pools.get("systempool").count) == (0, 1)
+    scaler.state.set_lease("dev1", "2026-10-26T12:00:00+05:30", "bob")  # left over from the weekend
+    pools.calls.clear()
+    at(settings, scaler, MONDAY_MORNING)
+    assert pools.calls == []
+    assert (pools.get("userpool").count, pools.get("systempool").count) == (0, 1)
+    assert api_replicas(kube) == 0
+    assert kube.workloads[("monitoring", "Deployment", "grafana")].replicas == 0
+    assert scaler.state.leases() == {}
+    start = settings.previous_off_window(MONDAY_MORNING)[0].isoformat()
+    assert scaler.state.schedule_marks()["up"] == start
+    audits = len(scaler.state.recent_audit(1000))
+    at(settings, scaler, datetime(2026, 10, 26, 7, 5, tzinfo=IST))  # later runs do nothing
+    assert pools.calls == [] and len(scaler.state.recent_audit(1000)) == audits
+    assert scaler.state.pool_counts() == {"userpool": 3, "systempool": 4}  # still known for a manual scale-up
+
+
+def test_manual_wake_nodepool_stays_down_after_off_hours(setup):
+    settings, kube, pools, scaler = setup
+    pools.pools["gpupool"] = NodePool("gpupool", "User", "NC6", 2, False, "Succeeded", False)
+    settings.manual_wake_nodepools = ["gpupool"]
+    at(settings, scaler, FRIDAY_NIGHT)
+    assert pools.get("gpupool").count == 0
+    at(settings, scaler, MONDAY_MORNING)
+    assert (pools.get("systempool").count, pools.get("userpool").count, pools.get("gpupool").count) == (4, 3, 0)
+    assert scaler.state.pool_counts()["gpupool"] == 2
+    # Nothing done during working hours brings it up by itself
+    scaler.ensure_nodes("alice")
+    scaler.scale_workload("dev1", "Deployment", "api", 1, "alice")
+    scaler.sleep_namespace("monitoring", "alice")
+    scaler.wake_namespace("monitoring", "alice")
+    assert pools.get("gpupool").count == 0
+    # With every user pool at 0, a workload scale-up restores userpool but not gpupool
+    pools.pools["userpool"].count = 0
+    scaler.scale_workload("dev1", "Deployment", "api", 2, "alice")
+    assert (pools.get("userpool").count, pools.get("gpupool").count) == (3, 0)
+
+
+def test_manual_wake_nodepool_keeps_saved_size_when_partly_woken(setup):
+    settings, _, pools, scaler = setup
+    settings.nightly_enabled = True
+    pools.pools["gpupool"] = NodePool("gpupool", "User", "NC6", 3, False, "Succeeded", False)
+    settings.manual_wake_nodepools = ["gpupool"]
+    at(settings, scaler, FRIDAY_NIGHT)
+    assert pools.get("gpupool").count == 0 and scaler.state.pool_counts()["gpupool"] == 3
+    at(settings, scaler, MONDAY_MORNING)
+    assert pools.get("gpupool").count == 0
+    settings.fixed_now = datetime(2026, 10, 26, 10, 0, tzinfo=IST)
+    scaler.wake_namespace("dev1", "alice", nodes={"gpupool": 1})
+    assert pools.get("gpupool").count == 1
+    at(settings, scaler, datetime(2026, 10, 26, 21, 0, tzinfo=IST))  # Monday night
+    assert pools.get("gpupool").count == 0
+    assert scaler.state.pool_counts()["gpupool"] == 3  # not shrunk to the 1 node used today
+    at(settings, scaler, datetime(2026, 10, 27, 7, 0, tzinfo=IST))
+    assert pools.get("gpupool").count == 0
+    settings.fixed_now = datetime(2026, 10, 27, 10, 0, tzinfo=IST)
+    scaler.scale_pool("gpupool", 5, "ops")  # grown past the saved size by hand
+    at(settings, scaler, datetime(2026, 10, 27, 21, 0, tzinfo=IST))
+    assert pools.get("gpupool").count == 0
+    assert scaler.state.pool_counts()["gpupool"] == 5
+
+
+def test_manual_wake_nodepool_saved_when_none_saved_yet(setup):
+    settings, _, _, scaler = setup
+    settings.manual_wake_nodepools = ["userpool"]
+    at(settings, scaler, FRIDAY_NIGHT)
+    assert scaler.state.pool_counts()["userpool"] == 3
+
+
+def test_working_hours_wake_prompts_while_manual_wake_pool_is_down(setup):
+    settings, kube, pools, scaler = setup
+    settings.manual_wake_nodepools = ["userpool"]
+    scaler.sleep_namespace("dev1", "schedule")
+    pools.pools["userpool"].count = 0
+    scaler.state.save_pool_count("userpool", 3, overwrite=True)
+    assert not settings.in_off_window()
+    assert scaler.wake_needs_node_prompt()
+    choices = {c["pool"].name: c for c in scaler.wake_pool_choices()}
+    assert (choices["userpool"]["suggested"], choices["userpool"]["max"]) == (1, 3)
+    scaler.wake_namespace("dev1", "alice", nodes={"userpool": 1})
+    assert pools.get("userpool").count == 1
+    assert api_replicas(kube) == 2
+    assert scaler.state.leases() == {}  # working hours: no lease
+    assert scaler.wake_needs_node_prompt()  # still below its working-hours size
+    scaler.scale_pool("userpool", 3, "ops")
+    assert not scaler.wake_needs_node_prompt()
+
+
+def test_working_hours_manual_wake_gpu_pool_suggested_zero(setup):
+    settings, _, pools, scaler = setup
+    pools.pools["gpupool"] = NodePool("gpupool", "User", "NC6", 0, False, "Succeeded", False)
+    scaler.state.save_pool_count("gpupool", 2, overwrite=True)
+    settings.manual_wake_nodepools = ["gpupool"]
+    assert scaler.wake_needs_node_prompt()
+    choices = {c["pool"].name: c for c in scaler.wake_pool_choices()}
+    assert choices["gpupool"]["suggested"] == 0 and choices["gpupool"]["max"] == 2
+    assert choices["userpool"]["suggested"] == 3
+    # During off hours the usual default is suggested
+    settings.fixed_now = SATURDAY
+    assert {c["pool"].name: c for c in scaler.wake_pool_choices()}["gpupool"]["suggested"] == 1
+
+
+def test_working_hours_no_prompt_when_pools_up(setup):
+    _, _, _, scaler = setup
+    assert not scaler.wake_needs_node_prompt()

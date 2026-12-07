@@ -206,3 +206,91 @@ def test_off_hours_hides_and_refuses_single_workload_scaling(off_hours):
     assert r.status_code == 403 and kube.workloads[("dev1", "Deployment", "api")].replicas == 0
     assert client.post("/nodepools/userpool/scale", data={"count": "1"}).status_code == 200  # pools still allowed
     assert pools.calls == [("userpool", 1, True)]
+
+
+# --- manual wake ------------------------------------------------------------
+
+def test_config_shows_manual_wake_settings(client):
+    page = client.get("/config").text
+    for name in ("SIESTA_MANUAL_WAKE_NAMESPACES", "SIESTA_MANUAL_WAKE_NODEPOOLS"):
+        assert f'aria-label="About {name}"' in page
+    assert "stay asleep until someone wakes them" in page and "stay at their off-hours size" in page
+    config = client.get("/api/config").json()
+    assert config["manual_wake_namespaces"] == [] and config["manual_wake_nodepools"] == []
+
+
+@pytest.fixture
+def scaler_override(monkeypatch):
+    """Installs a scaler built from fakes, with Flux off; returns a function taking (workloads, pools)."""
+    from app.config import get_settings
+    from app.deps import get_scaler
+    from app.scaler import Scaler
+    from app.state import State
+    from test_scaler import FakeKube, FakePools
+
+    monkeypatch.setenv("SIESTA_FLUX_ENABLED", "false")
+
+    def install(workloads, pools, namespaces=None):
+        get_settings.cache_clear()
+        settings = get_settings()
+        kube = FakeKube(workloads, namespaces=namespaces)
+        fake_pools = FakePools(pools)
+        scaler = Scaler(kube, fake_pools, State(settings), settings)
+        app.dependency_overrides[get_scaler] = lambda: scaler
+        return scaler, kube, fake_pools
+
+    yield install
+    app.dependency_overrides.clear()
+    get_settings.cache_clear()
+
+
+def test_namespaces_mark_manual_wake(client, monkeypatch, scaler_override):
+    from test_scaler import wl
+    monkeypatch.setenv("SIESTA_MANUAL_WAKE_NAMESPACES", '["dev1", "other"]')
+    scaler_override([wl("dev1", "api", 1), wl("dev2", "api", 1), wl("other", "api", 1)], [])
+    page = client.get("/partials/namespaces?show_all=true").text
+    assert "other" in page  # listed, but not managed, so no badge
+    assert page.count("· manual wake") == 1
+    dev1_row = page.split('hx-target="#detail-dev1"')[1].split("</td>")[0]
+    assert "· manual wake" in dev1_row
+    api = {n["name"]: n for n in client.get("/api/namespaces").json()}
+    assert api["dev1"]["manual_wake"] is True and api["dev2"]["manual_wake"] is False
+
+
+def test_nodepools_mark_manual_wake(client, monkeypatch, scaler_override):
+    from app.nodepools import NodePool
+    monkeypatch.setenv("SIESTA_MANUAL_WAKE_NODEPOOLS", '["*"]')
+    scaler_override([], [NodePool("systempool", "System", "D2", 1, False, "Succeeded", False),
+                         NodePool("userpool", "User", "D4", 2, False, "Succeeded", False),
+                         NodePool("lockedpool", "User", "D4", 2, False, "Succeeded", True),
+                         NodePool("autopool", "User", "D4", 2, True, "Succeeded", False)])
+    page = client.get("/partials/nodepools").text
+    assert page.count("· manual wake") == 2  # systempool and userpool; not protected or autoscaled pools
+    assert "<td>userpool <span" in page and "<td>lockedpool</td>" in page and "<td>autopool</td>" in page
+
+
+def test_working_hours_wake_with_pools_down_opens_node_pop_up(client, monkeypatch, scaler_override):
+    from app.config import Settings
+    from app.nodepools import NodePool
+    from test_scaler import wl
+    monkeypatch.setattr(Settings, "in_off_window", lambda self, when=None: False)
+    monkeypatch.setenv("SIESTA_MANUAL_WAKE_NODEPOOLS", '["userpool"]')
+    scaler, kube, pools = scaler_override(
+        [wl("dev1", "api", 2)],
+        [NodePool("systempool", "System", "D2", 1, False, "Succeeded", False),
+         NodePool("userpool", "User", "D4", 0, False, "Succeeded", False),
+         NodePool("otherpool", "User", "D4", 0, False, "Succeeded", False)])
+    scaler.sleep_namespace("dev1", "schedule")
+    scaler.state.save_pool_count("userpool", 3, overwrite=True)
+    client.post("/whoami", data={"name": "Priya"})
+
+    assert 'hx-get="/namespaces/dev1/wake-form"' in client.get("/partials/namespaces").text
+    form = client.get("/namespaces/dev1/wake-form").text
+    assert "It's off hours" not in form and "User node pools are scaled down" in form
+    assert 'value="userpool"' in form and 'value="systempool"' not in form
+
+    r = client.post("/namespaces/dev1/wake", data={"pool": ["userpool"], "count": ["2"]})
+    assert r.status_code == 200
+    assert pools.calls == [("userpool", 2, True)]  # otherpool left at 0
+    assert kube.workloads[("dev1", "Deployment", "api")].replicas == 2
+    assert scaler.state.leases() == {}

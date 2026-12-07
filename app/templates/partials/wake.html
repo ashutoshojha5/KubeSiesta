@@ -1,8 +1,13 @@
 <dialog class="modal" aria-labelledby="wake-title">
   <form hx-post="/namespaces/{{ ns }}/wake" hx-target="#flash" hx-on::after-request="this.closest('dialog').close()">
     <h3 id="wake-title">Wake {{ ns }}</h3>
+    {% if off_hours %}
     <p class="muted">It's off hours, so only the nodes you ask for come up. Pools are grown, never shrunk,
       and go back down once no namespace has a lease.</p>
+    {% else %}
+    <p class="muted">User node pools are scaled down, so only the nodes you ask for come up. Pools are grown,
+      never shrunk, and stay up until the next scheduled scale-down.</p>
+    {% endif %}
     {% if choices %}
     <table>
       <tr><th>Node pool</th><th>Now</th><th>Working hours</th><th>Nodes</th></tr>

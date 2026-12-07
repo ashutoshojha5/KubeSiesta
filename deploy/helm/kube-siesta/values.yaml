@@ -84,10 +84,16 @@ keda:
 config:
   SIESTA_MANAGED_NAMESPACES: ["dev*"]
   SIESTA_PROTECTED_NAMESPACES: ["kube-*", "default", "kube-siesta"]
+  # Managed namespaces (fnmatch) slept on schedule but not woken when off hours end; they stay asleep until
+  # woken from the UI. ["*"] for all.
+  SIESTA_MANUAL_WAKE_NAMESPACES: []
   SIESTA_PROTECTED_NODEPOOLS: []
   # Node count per pool in off hours, e.g. {"systempool": 1}. User pools not listed go to 0; system pools
   # not listed are left alone.
   SIESTA_WEEKEND_NODE_COUNTS: {}
+  # Node pools (fnmatch) scaled down on schedule but not scaled back up when off hours end; they stay down
+  # until scaled up by hand, e.g. ["gpu*"]. ["*"] for all.
+  SIESTA_MANUAL_WAKE_NODEPOOLS: []
   SIESTA_DEFAULT_WAKE_NODE_COUNT: 1
   SIESTA_TIMEZONE: UTC
   SIESTA_WEEKEND_START_DAY: fri

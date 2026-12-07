@@ -129,6 +129,7 @@ def nodepools_partial(request: Request, scaler: ScalerDep):
     weekend = {p.name: scaler.weekend_count(p) for p in pools}
     return templates.TemplateResponse(request, "partials/nodepools.html",
                                       {"pools": pools, "saved": saved, "weekend": weekend,
+                                       "manual_wake": {p.name: scaler.is_manual_wake_pool(p.name) for p in pools},
                                        "settings": get_settings()})
 
 
@@ -142,7 +143,8 @@ def namespaces_partial(request: Request, scaler: ScalerDep, show_all: bool = Fal
     statuses = [scaler.namespace_status(ns, leases, owners) for ns in names]
     return templates.TemplateResponse(request, "partials/namespaces.html",
                                       {"namespaces": statuses, "show_all": show_all,
-                                       "off_hours": get_settings().in_off_window(), "settings": get_settings()})
+                                       "off_hours": get_settings().in_off_window(),
+                                       "wake_prompt": scaler.wake_needs_node_prompt(), "settings": get_settings()})
 
 
 @app.get("/partials/namespaces/{ns}", response_class=HTMLResponse)
@@ -169,8 +171,9 @@ def _config_sections(settings) -> list[tuple[str, list[tuple[str, str, str]]]]:
     cloud = (["azure_subscription_id", "azure_resource_group", "aks_cluster_name"] if settings.provider == "aks"
              else ["aws_region", "eks_cluster_name", "system_nodepools", "autoscaled_nodepools"])
     groups = [
-        ("Cluster", ["provider", *cloud, "protected_nodepools", "weekend_node_counts", "default_wake_node_count"]),
-        ("Namespaces", ["managed_namespaces", "protected_namespaces"]),
+        ("Cluster", ["provider", *cloud, "protected_nodepools", "weekend_node_counts", "manual_wake_nodepools",
+                     "default_wake_node_count"]),
+        ("Namespaces", ["managed_namespaces", "protected_namespaces", "manual_wake_namespaces"]),
         ("Wake-up order", ["wake_first_namespaces", "wake_ready_timeout_seconds"]),
         ("GitOps / autoscaling", ["flux_enabled", "flux_namespace", "require_flux_isolation", "argocd_enabled",
                                   "argocd_namespace", "require_argocd_isolation", "keda_enabled"]),
@@ -217,17 +220,19 @@ def sleep_ns(ns: str, who: Actor, scaler: ScalerDep, background: BackgroundTasks
 
 @app.get("/namespaces/{ns}/wake-form", response_class=HTMLResponse)
 def wake_form(request: Request, ns: str, scaler: ScalerDep):
-    """Off-hours pop-up asking how many nodes each user pool should have for this namespace."""
+    """Pop-up asking how many nodes each user pool should have for this namespace (off hours, or working
+    hours while user pools are down)."""
     _modifiable(scaler, ns)
     return templates.TemplateResponse(request, "partials/wake.html",
-                                      {"ns": ns, "choices": scaler.wake_pool_choices(), "settings": get_settings()})
+                                      {"ns": ns, "choices": scaler.wake_pool_choices(),
+                                       "off_hours": get_settings().in_off_window(), "settings": get_settings()})
 
 
 @app.post("/namespaces/{ns}/wake", response_class=HTMLResponse)
 def wake_ns(ns: str, who: Actor, scaler: ScalerDep, background: BackgroundTasks,
             pool: Annotated[list[str], Form()] = [], count: Annotated[list[int], Form()] = []):
-    """Without pool/count the user pools at 0 come back to their saved size; with them (the off-hours
-    pop-up) only the listed pools are grown, to the given counts."""
+    """Without pool/count the user pools at 0 come back to their saved size; with them (the wake pop-up,
+    shown during off hours or while user pools are down) only the listed pools are grown, to the given counts."""
     _modifiable(scaler, ns)
     if not pool:
         return _queue(background, f"wake {ns}", lambda: scaler.wake_namespace(ns, who))
@@ -290,7 +295,8 @@ def api_namespaces(scaler: ScalerDep):
     leases = scaler.state.active_leases()
     return [
         {"name": s.name, "state": s.state, "managed": s.managed, "running": s.running,
-         "workloads": len(s.workloads), "owner": s.owner, "flux_isolated": s.flux_isolated, "argocd_isolated": s.argocd_isolated, "keda_paused": any(k.paused for k in s.keda), "lease_until": s.lease_until}
+         "workloads": len(s.workloads), "owner": s.owner, "flux_isolated": s.flux_isolated, "argocd_isolated": s.argocd_isolated, "keda_paused": any(k.paused for k in s.keda), "lease_until": s.lease_until,
+         "manual_wake": s.manual_wake}
         for s in (scaler.namespace_status(ns, leases) for ns in scaler.managed_namespaces())
     ]
 

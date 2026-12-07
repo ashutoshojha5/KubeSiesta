@@ -12,7 +12,7 @@ One row per node pool:
 
 | Column | Meaning |
 |---|---|
-| Pool, Mode | Pool name, and System or User |
+| Pool, Mode | Pool name, and System or User. **· manual wake** marks a pool matching `SIESTA_MANUAL_WAKE_NODEPOOLS`: it stays down after off hours until scaled up by hand. |
 | VM size / Instance type | Node size |
 | Nodes | Current node count |
 | State | Provisioning state; shows progress while a pool is scaling |
@@ -28,13 +28,13 @@ Lists the managed namespaces and any namespace with an active lease. **Show all 
 
 | Column / button | What it does |
 |---|---|
-| Name | Click to see and scale single Deployments and StatefulSets. |
+| Name | Click to see and scale single Deployments and StatefulSets. **· scheduled** marks a managed namespace; **· manual wake** one matching `SIESTA_MANUAL_WAKE_NAMESPACES`, which the scheduled wake skips, so it stays asleep until woken here. |
 | Owner | Free text, e.g. a name or team, to show who to ask about the namespace. Saved and audited. |
 | State | awake, asleep, partial or empty (see [How it works](how-it-works.md#sleeping-and-waking-a-namespace)). |
 | Running | Running workloads / all workloads. |
 | Flux, Argo CD, KEDA | Shown when enabled; see [Flux, Argo CD and KEDA](gitops-and-keda.md#what-the-ui-shows). |
 | Weekend lease | When the lease ends, during off hours. |
-| **Wake** | Restores StatefulSets, waits until they are ready, then restores Deployments and resumes CronJobs, KEDA and GitOps ([wake-up order](how-it-works.md#wake-up-order)). During working hours it first brings user pools at 0 back to their saved size. During off hours it is **Wake…**: a pop-up asks how many nodes each user pool should have (only grown, never shrunk), and the namespace gets a lease. |
+| **Wake** | Restores StatefulSets, waits until they are ready, then restores Deployments and resumes CronJobs, KEDA and GitOps ([wake-up order](how-it-works.md#wake-up-order)). During working hours it first brings user pools at 0 back to their saved size. During off hours it is **Wake…**: a pop-up asks how many nodes each user pool should have (only grown, never shrunk), and the namespace gets a lease. During working hours it is also **Wake…** while a user pool is down (at 0, or a manual-wake pool below its saved size), so you choose which nodes come up; manual-wake pools at 0 are suggested 0 when other user pools are up. No lease is set then. |
 | **Sleep** | Scales everything to 0 and remembers the counts. Asks for confirmation. |
 | **Extend** | Resets the lease to the full `SIESTA_LEASE_HOURS`. |
 
@@ -59,6 +59,6 @@ Waking, sleeping and scaling run in the background, because node pools take minu
 | `GET /healthz` | `200` when the app is up. Used by the probes. |
 | `GET /api/config` | All settings as JSON. |
 | `GET /api/nodepools` | Node pools: name, mode, VM size / instance type, node count, provisioning state, whether autoscaled or protected. |
-| `GET /api/namespaces` | Managed namespaces: name, state, running and total workloads, owner, Flux/Argo CD isolation, KEDA paused, lease end. |
+| `GET /api/namespaces` | Managed namespaces: name, state, running and total workloads, owner, Flux/Argo CD isolation, KEDA paused, lease end, and `manual_wake` (skipped by the scheduled wake). |
 
-The actions (`POST /namespaces/<ns>/wake`, `/sleep`, `/extend`, `/owner`, `POST /namespaces/<ns>/workloads/<kind>/<name>/scale`, `POST /nodepools/<name>/scale`) are made for the UI. They need the name cookie (`siesta_user`), take form fields, and return HTML fragments. Protected namespaces and pools are refused with `403`. `wake` optionally takes repeated `pool` and `count` fields (what the off-hours pop-up sends): only those pools are grown, to those counts, each between 0 and its saved working-hours size, otherwise `400`. Without them, user pools at 0 return to their saved size.
+The actions (`POST /namespaces/<ns>/wake`, `/sleep`, `/extend`, `/owner`, `POST /namespaces/<ns>/workloads/<kind>/<name>/scale`, `POST /nodepools/<name>/scale`) are made for the UI. They need the name cookie (`siesta_user`), take form fields, and return HTML fragments. Protected namespaces and pools are refused with `403`. `wake` optionally takes repeated `pool` and `count` fields (what the wake pop-up sends): only those pools are grown, to those counts, each between 0 and its saved working-hours size, otherwise `400`. Without them, user pools at 0 return to their saved size.

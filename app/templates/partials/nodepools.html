@@ -2,7 +2,7 @@
   <tr><th>Pool</th><th>Mode</th><th>{{ 'Instance type' if settings.provider == 'eks' else 'VM size' }}</th><th>Nodes</th><th>State</th><th>Weekend</th><th>Saved count</th><th></th></tr>
   {% for p in pools %}
   <tr>
-    <td>{{ p.name }}</td>
+    <td>{{ p.name }}{% if weekend[p.name] is not none and manual_wake[p.name] %} <span class="muted" title="Skipped by the scheduled wake; stays down until scaled up by hand">· manual wake</span>{% endif %}</td>
     <td>{{ p.mode }}</td>
     <td>{{ p.vm_size }}</td>
     <td><span class="pill {{ 'awake' if p.count else 'asleep' }}">{{ p.count }}</span></td>

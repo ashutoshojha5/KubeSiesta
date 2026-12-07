@@ -76,8 +76,10 @@ The defaults set in `values.yaml`:
 |---|---|
 | `SIESTA_MANAGED_NAMESPACES` | `["dev*"]` |
 | `SIESTA_PROTECTED_NAMESPACES` | `["kube-*", "default", "kube-siesta"]` |
+| `SIESTA_MANUAL_WAKE_NAMESPACES` | `[]` |
 | `SIESTA_PROTECTED_NODEPOOLS` | `[]` |
 | `SIESTA_WEEKEND_NODE_COUNTS` | `{}` |
+| `SIESTA_MANUAL_WAKE_NODEPOOLS` | `[]` |
 | `SIESTA_DEFAULT_WAKE_NODE_COUNT` | `1` |
 | `SIESTA_TIMEZONE` | `UTC` |
 | `SIESTA_WEEKEND_START_DAY` / `_TIME` | `fri` / `"21:00"` |

@@ -5,6 +5,7 @@
     <td>
       <a href="#" hx-get="/partials/namespaces/{{ ns.name }}" hx-target="#detail-{{ ns.name }}">{{ ns.name }}</a>
       {% if ns.managed %}<span class="muted">· scheduled</span>{% endif %}
+      {% if ns.managed and ns.manual_wake %}<span class="muted" title="Skipped by the scheduled wake; stays asleep until woken by hand">· manual wake</span>{% endif %}
     </td>
     <td>
       <form class="inline" hx-post="/namespaces/{{ ns.name }}/owner" hx-target="#flash">
@@ -31,8 +32,8 @@
     <td class="muted">{{ ns.lease_until[:16].replace('T', ' ') if ns.lease_until else '—' }}</td>
     <td>
       {% if ns.state != 'awake' %}
-      {% if off_hours %}
-      {# Off hours: ask how many nodes to bring up instead of restoring every pool #}
+      {% if wake_prompt %}
+      {# Off hours, or user pools down: ask how many nodes to bring up instead of restoring every pool #}
       <button class="primary" hx-get="/namespaces/{{ ns.name }}/wake-form" hx-target="#dialog">Wake…</button>
       {% else %}
       <button class="primary" hx-post="/namespaces/{{ ns.name }}/wake" hx-target="#flash">Wake</button>
