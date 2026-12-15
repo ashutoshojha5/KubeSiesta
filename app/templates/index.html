@@ -70,12 +70,26 @@
   });
   // Show request errors (e.g. "Set your name first") in the flash area
   document.body.addEventListener("htmx:responseError", e => {
-    let msg = e.detail.xhr.responseText;
+    const xhr = e.detail.xhr;
+    let msg = xhr.responseText || "";
     try { msg = JSON.parse(msg).detail; } catch (_) {}
-    document.getElementById("flash").innerHTML = "";
+    if (typeof msg !== "string") msg = JSON.stringify(msg);
+    // Empty body or an HTML error page (e.g. a proxy's 502): show a short status instead
+    if (!msg.trim() || /^\s*</.test(msg) || /<html/i.test(msg)) {
+      msg = xhr.status ? `HTTP ${xhr.status}${xhr.statusText ? " " + xhr.statusText : ""}` : "Network error";
+    }
+    const flash = document.getElementById("flash");
+    flash.innerHTML = "";
     const div = document.createElement("div");
     div.className = "banner"; div.textContent = "Error: " + msg;
-    document.getElementById("flash").appendChild(div);
+    // Server/network errors are transient: cleared once a later request succeeds
+    if (xhr.status === 0 || xhr.status >= 500) div.dataset.transient = "true";
+    flash.appendChild(div);
+  });
+  document.body.addEventListener("htmx:afterRequest", e => {
+    if (!e.detail.successful) return;
+    const flash = document.getElementById("flash");
+    if (flash && flash.querySelector('[data-transient="true"]')) flash.innerHTML = "";
   });
 </script>
 </body>

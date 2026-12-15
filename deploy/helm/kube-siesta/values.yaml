@@ -82,6 +82,9 @@ keda:
 # Each key becomes a SIESTA_* entry in the ConfigMap (lists and maps as JSON); see app/config.py. The cloud
 # and Flux/Argo CD/KEDA settings come from the sections above.
 config:
+  # Seconds uvicorn keeps idle connections open. Keep it above the ingress/ALB idle timeout (AWS ALB: 600s)
+  # so the proxy never reuses a connection the pod already closed (transient 502s).
+  SIESTA_KEEP_ALIVE_TIMEOUT: 620
   SIESTA_MANAGED_NAMESPACES: ["dev*"]
   SIESTA_PROTECTED_NAMESPACES: ["kube-*", "default", "kube-siesta"]
   # Managed namespaces (fnmatch) slept on schedule but not woken when off hours end; they stay asleep until

@@ -359,3 +359,14 @@ def test_open_workload_panel_polls_and_has_refresh_button(live):
     assert "every 10s [!document.querySelector('#detail-dev1 input:focus')]" in detail
     assert 'hx-get="/partials/namespaces/dev1"' in detail and 'hx-target="#detail-dev1"' in detail
     assert ">Refresh</button>" in detail
+
+
+def test_index_formats_html_errors_and_clears_transient_ones(client):
+    client.cookies.set(USER_COOKIE, "Priya")
+    page = client.get("/").text
+    assert "`HTTP ${xhr.status}" in page and '"Network error"' in page
+    assert "/<html/i.test(msg)" in page
+    assert 'div.dataset.transient = "true"' in page
+    assert 'addEventListener("htmx:afterRequest"' in page
+    assert "e.detail.successful" in page
+    assert """querySelector('[data-transient="true"]')""" in page
