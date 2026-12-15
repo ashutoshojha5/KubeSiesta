@@ -1,4 +1,7 @@
-<div style="padding:8px 12px">
+<div style="padding:8px 12px"
+     hx-get="/partials/namespaces/{{ ns.name }}" hx-target="#detail-{{ ns.name }}"
+     hx-trigger="every 10s [!document.querySelector('#detail-{{ ns.name }} input:focus')]">
+  <button hx-get="/partials/namespaces/{{ ns.name }}" hx-target="#detail-{{ ns.name }}">Refresh</button>
   {% if not ns.workloads %}<span class="muted">No Deployments or StatefulSets.</span>{% else %}
   <table>
     <tr><th>Kind</th><th>Name</th><th>Ready / desired</th><th>Saved replicas</th><th></th></tr>

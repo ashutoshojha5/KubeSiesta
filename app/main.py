@@ -43,6 +43,15 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="KubeSiesta", lifespan=lifespan)
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
+
+@app.middleware("http")
+async def no_store_partials(request: Request, call_next):
+    """HTML fragments are live cluster state; never let a browser or proxy serve a stale copy."""
+    response = await call_next(request)
+    if request.url.path.startswith("/partials/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
 USER_COOKIE = "siesta_user"
 WORKLOAD_KINDS = {"Deployment", "StatefulSet"}
 

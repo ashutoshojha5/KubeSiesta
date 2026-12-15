@@ -29,7 +29,7 @@
       <label class="muted"><input type="checkbox" name="show_all" value="true"
         hx-get="/partials/namespaces" hx-target="#namespaces" hx-trigger="change"> show all namespaces</label>
     </h2>
-    <div id="namespaces" hx-get="/partials/namespaces" hx-trigger="load, refresh from:body"
+    <div id="namespaces" hx-get="/partials/namespaces" hx-trigger="load, every 10s [!document.querySelector('#namespaces input:focus')], refresh from:body"
          hx-include="[name=show_all]">Loading…</div>
   </section>
 
@@ -39,6 +39,31 @@
   </section>
 </main>
 <script>
+  // Namespaces whose Deployment/StatefulSet panel is expanded. The #namespaces table is re-rendered
+  // on every refresh, which empties the panels, so re-load the open ones afterwards.
+  const openDetails = new Set();
+  // Clicking a namespace toggles its panel: record it as open, or close it without a request
+  document.body.addEventListener("htmx:beforeRequest", e => {
+    const ns = e.detail.elt.dataset?.nsToggle;
+    if (!ns) return;
+    if (openDetails.has(ns)) {
+      e.preventDefault();
+      openDetails.delete(ns);
+      const panel = document.getElementById("detail-" + ns);
+      if (panel) panel.innerHTML = "";
+    } else {
+      openDetails.add(ns);
+    }
+  });
+  document.body.addEventListener("htmx:afterSwap", e => {
+    if (e.detail.target.id !== "namespaces") return;
+    openDetails.forEach(ns => {
+      const panel = document.getElementById("detail-" + ns);
+      if (!panel) { openDetails.delete(ns); return; }
+      if (panel.querySelector("input:focus")) return;
+      htmx.ajax("GET", "/partials/namespaces/" + encodeURIComponent(ns), "#detail-" + ns);
+    });
+  });
   // Open pop-ups (e.g. the off-hours wake form) once they are loaded into #dialog
   document.body.addEventListener("htmx:afterSwap", e => {
     if (e.detail.target.id === "dialog") e.detail.target.querySelector("dialog")?.showModal();

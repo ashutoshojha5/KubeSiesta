@@ -3,7 +3,7 @@
   {% for ns in namespaces %}
   <tr>
     <td>
-      <a href="#" hx-get="/partials/namespaces/{{ ns.name }}" hx-target="#detail-{{ ns.name }}">{{ ns.name }}</a>
+      <a href="#" data-ns-toggle="{{ ns.name }}" hx-get="/partials/namespaces/{{ ns.name }}" hx-target="#detail-{{ ns.name }}">{{ ns.name }}</a>
       {% if ns.managed %}<span class="muted">· scheduled</span>{% endif %}
       {% if ns.managed and ns.manual_wake %}<span class="muted" title="Skipped by the scheduled wake; stays asleep until woken by hand">· manual wake</span>{% endif %}
     </td>

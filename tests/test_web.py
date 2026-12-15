@@ -294,3 +294,68 @@ def test_working_hours_wake_with_pools_down_opens_node_pop_up(client, monkeypatc
     assert pools.calls == [("userpool", 2, True)]  # otherpool left at 0
     assert kube.workloads[("dev1", "Deployment", "api")].replicas == 2
     assert scaler.state.leases() == {}
+
+
+# --- live workload lists ----------------------------------------------------
+
+@pytest.fixture
+def live(client, monkeypatch):
+    from app.config import get_settings
+    from app.deps import get_scaler
+    from app.scaler import Scaler
+    from app.state import State
+    from test_scaler import FakeKube, FakePools, wl
+
+    monkeypatch.setenv("SIESTA_FLUX_ENABLED", "false")
+    get_settings.cache_clear()
+    settings = get_settings()
+    kube = FakeKube([wl("dev1", "api", 2)])
+    app.dependency_overrides[get_scaler] = lambda: Scaler(kube, FakePools([]), State(settings), settings)
+    yield client, kube
+    app.dependency_overrides.clear()
+    get_settings.cache_clear()
+
+
+def test_partials_are_not_cached(live):
+    client, _ = live
+    for path in ("/partials/namespaces", "/partials/namespaces/dev1", "/partials/nodepools", "/partials/activity"):
+        assert client.get(path).headers["cache-control"] == "no-store", path
+    assert "no-store" not in client.get("/config").headers.get("cache-control", "")
+
+
+def test_workload_list_reflects_cluster_on_every_request(live):
+    from test_scaler import wl
+
+    client, kube = live
+    first = client.get("/partials/namespaces/dev1").text
+    assert "api" in first and "worker" not in first
+
+    kube.workloads[("dev1", "StatefulSet", "db")] = wl("dev1", "db", 1, kind="StatefulSet")
+    kube.workloads[("dev1", "Deployment", "worker")] = wl("dev1", "worker", 3)
+    second = client.get("/partials/namespaces/dev1").text
+    assert "db" in second and "StatefulSet" in second and "worker" in second
+
+    del kube.workloads[("dev1", "Deployment", "api")]
+    del kube.workloads[("dev1", "StatefulSet", "db")]
+    third = client.get("/partials/namespaces/dev1").text
+    assert "worker" in third and "<td>api</td>" not in third and "<td>db</td>" not in third
+
+    kube.workloads.clear()
+    assert "No Deployments or StatefulSets" in client.get("/partials/namespaces/dev1").text
+
+
+def test_namespace_table_polls_and_links_are_toggle_hooks(live):
+    client, _ = live
+    client.cookies.set(USER_COOKIE, "Priya")
+    page = client.get("/").text
+    assert "every 10s [!document.querySelector('#namespaces input:focus')]" in page
+    assert "openDetails" in page
+    assert 'data-ns-toggle="dev1"' in client.get("/partials/namespaces?show_all=true").text
+
+
+def test_open_workload_panel_polls_and_has_refresh_button(live):
+    client, _ = live
+    detail = client.get("/partials/namespaces/dev1").text
+    assert "every 10s [!document.querySelector('#detail-dev1 input:focus')]" in detail
+    assert 'hx-get="/partials/namespaces/dev1"' in detail and 'hx-target="#detail-dev1"' in detail
+    assert ">Refresh</button>" in detail
