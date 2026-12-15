@@ -198,6 +198,10 @@ class Scaler:
         saved size (except manual-wake pools, which stay down).
         SIESTA_WAKE_FIRST_NAMESPACES only orders the scheduled wake and plays no part here."""
         self._check_modifiable(ns)
+        if self.settings.in_off_window():
+            # Lease first: expire_leases() runs on a background thread and would otherwise put a namespace
+            # that is still booting (nodes growing, StatefulSets not yet ready) straight back to sleep.
+            self._set_lease(ns, actor)
         if nodes is not None:
             self.grow_pools(nodes, actor)
         elif ensure_nodes:
@@ -460,16 +464,22 @@ class Scaler:
     def scale_down_all(self) -> None:
         actor = "schedule"
         failures = []
+        # Namespaces woken by hand during the off window hold a lease; a retry after a partial failure must not
+        # put them back to sleep or drop their lease (expire_leases() already removes expired ones).
+        active = self.state.active_leases()
         for ns in self.managed_namespaces():
+            if ns in active:
+                continue
             try:
                 self.sleep_namespace(ns, actor)
             except Exception:
                 log.exception("failed to sleep %s", ns)
                 failures.append(ns)
-        self.state.clear_leases()
         if failures:
             # Don't pull nodes out from under workloads we failed to stop
             raise RuntimeError(f"left node pools up; failed namespaces: {failures}")
+        if active:
+            return  # awake namespaces need their nodes; expire_leases() drops the pools once the last lease ends
         # Working-hours sizes are the ones to restore when the off window ends
         self.sleep_pools(actor, overwrite_saved=True)
 

@@ -995,3 +995,69 @@ def test_working_hours_manual_wake_gpu_pool_suggested_zero(setup):
 def test_working_hours_no_prompt_when_pools_up(setup):
     _, _, _, scaler = setup
     assert not scaler.wake_needs_node_prompt()
+
+
+# --- off-hours wake lease / scale-down retry --------------------------------
+
+def test_wake_sets_lease_before_nodes_grow_and_wait(setup):
+    settings, kube, pools, scaler = setup
+    settings.fixed_now = datetime(2026, 10, 23, 21, 0, tzinfo=IST)
+    scaler.scale_down_all()
+    settings.fixed_now = datetime(2026, 10, 24, 10, 0, tzinfo=IST)
+    seen = []
+
+    real_ensure, real_wait = scaler.ensure_nodes, scaler._wait_ready
+
+    def ensure_nodes(actor):
+        seen.append(("ensure", "dev1" in scaler.state.active_leases()))
+        scaler.expire_leases()  # the background scheduler fires while nodes boot
+        real_ensure(actor)
+
+    def wait_ready(workloads, actor):
+        seen.append(("wait", "dev1" in scaler.state.active_leases()))
+        scaler.expire_leases()  # ... and again while StatefulSets are starting
+        assert pools.get("userpool").count == 3
+        real_wait(workloads, actor)
+
+    scaler.ensure_nodes = ensure_nodes
+    scaler._wait_ready = wait_ready
+    scaler.wake_namespace("dev1", "bob")
+    assert seen == [("ensure", True), ("wait", True)]
+    assert kube.workloads[("dev1", "Deployment", "api")].replicas == 2
+    assert pools.get("userpool").count == 3
+    assert "dev1" in scaler.state.active_leases()
+
+
+def test_scale_down_retry_keeps_manually_woken_namespace(setup):
+    settings, kube, pools, scaler = setup
+    settings.fixed_now = datetime(2026, 10, 23, 21, 0, tzinfo=IST)
+    real_suspend = kube.suspend_cronjobs
+
+    def boom(ns):
+        if ns == "monitoring":
+            raise RuntimeError("missing isolation label")
+        real_suspend(ns)
+    kube.suspend_cronjobs = boom
+    with pytest.raises(RuntimeError):
+        scaler.scale_down_all()
+
+    # Someone wakes dev1 by hand; the scheduler's next tick retries the scale-down
+    settings.fixed_now = datetime(2026, 10, 23, 21, 5, tzinfo=IST)
+    scaler.state.set_lease("dev1", "2026-10-24T05:00:00+05:30", "bob")
+    kube.workloads[("dev1", "Deployment", "api")].replicas = 2
+    with pytest.raises(RuntimeError):
+        scaler.scale_down_all()
+    assert kube.workloads[("dev1", "Deployment", "api")].replicas == 2
+    assert "dev1" in scaler.state.active_leases()
+    assert pools.get("userpool").count == 3
+
+
+def test_scale_down_with_active_lease_keeps_pools_up(setup):
+    settings, kube, pools, scaler = setup
+    settings.fixed_now = datetime(2026, 10, 23, 21, 0, tzinfo=IST)
+    scaler.state.set_lease("dev1", "2026-10-24T05:00:00+05:30", "bob")
+    scaler.scale_down_all()
+    assert kube.workloads[("dev1", "Deployment", "api")].replicas == 2
+    assert kube.workloads[("monitoring", "Deployment", "grafana")].replicas == 0
+    assert pools.get("userpool").count == 3
+    assert "dev1" in scaler.state.active_leases()
